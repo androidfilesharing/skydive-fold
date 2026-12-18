@@ -2,6 +2,8 @@
 -keep class com.skydive.fold.core.** { *; }
 -keep class com.skydive.fold.service.** { *; }
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }

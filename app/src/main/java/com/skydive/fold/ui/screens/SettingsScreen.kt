@@ -53,6 +53,7 @@ import com.skydive.fold.core.config.VisionAttachMode
 import com.skydive.fold.core.llm.GeminiClient
 import com.skydive.fold.core.llm.OpenAiCompatibleClient
 import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.shizuku.ShizukuStatus
 import com.skydive.fold.service.WakeWordForegroundService
 import com.skydive.fold.ui.components.MinimalCard
 import com.skydive.fold.ui.components.SectionLabel
@@ -505,8 +506,11 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             }
         }
 
-        // SKYDIVE 2.0 ALIVE EDITION
-        SectionLabel("Skydive 2.0 — Alive Edition (Live & Kursor)")
+        // SKYDIVE 3.0 DUAL-ENGINE ALIVE EDITION
+        SectionLabel("Skydive 3.0 — Voice Shell + Agen Otonom Frontier")
+        val shizukuBridge = SkydiveApp.instance.shizukuBridge
+        val shizukuStatus by shizukuBridge.status.collectAsState()
+        val ctx = LocalContext.current
         MinimalCard {
             SettingToggleRow(
                 title = "Mode Skydive Live (Suara 2-Arah + Layar Real-Time)",
@@ -519,6 +523,22 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 onCheckedChange = { v -> store.update { it.copy(enableGeminiLive = v) } }
             )
             if (config.enableGeminiLive) {
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingToggleRow(
+                    title = "Delegasi Agen Otonom Frontier (3.0)",
+                    subtitle = "Serahkan otomatis tugas rumit multi-langkah ke Agen 1080px (${config.effectiveAutonomousProvider.displayName}) sambil suara Live tetap aktif untuk sela & arahkan",
+                    checked = config.enableLiveAutonomousDelegation,
+                    onCheckedChange = { v -> store.update { it.copy(enableLiveAutonomousDelegation = v) } }
+                )
+                if (config.glmApiKey.isNotBlank() && config.cloudProvider == CloudProvider.GEMINI) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingToggleRow(
+                        title = "Split-Brain: Z.ai GLM-5.4 untuk Agen Otonom",
+                        subtitle = "Gemini Live fokus suara super cepat (<0,4 dtk), Z.ai GLM-5.4 jalankan eksekusi multi-langkah & Otak Pemikir Dalam",
+                        checked = config.preferGlmForAutonomousBrain,
+                        onCheckedChange = { v -> store.update { it.copy(preferGlmForAutonomousBrain = v) } }
+                    )
+                }
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Suara Asisten Sky (Gemini Live)",
@@ -567,9 +587,52 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             )
         }
 
+        // SHIZUKU ZERO-ROOT PRIVILEGED ACCELERATOR (OPTIONAL)
+        SectionLabel("Akselerator Sistem Shizuku (Opsional · Tanpa Root)")
+        MinimalCard {
+            SettingToggleRow(
+                title = "Aktifkan Mode Turbo Shizuku",
+                subtitle = "Status: ${shizukuStatus.label} · Tangkapan layar 0-jeda (3× lebih cepat), input tembus WebView/Game, dan kontrol langsung Wi-Fi/Bluetooth/Kecerahan/DND. Otomatis fallback ke Aksesibilitas jika mati.",
+                checked = config.enableShizukuBackend,
+                onCheckedChange = { v ->
+                    store.update { it.copy(enableShizukuBackend = v) }
+                    if (v) shizukuBridge.refreshAndAutoBind() else shizukuBridge.unbindQuietly()
+                }
+            )
+            if (config.enableShizukuBackend) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            when (shizukuBridge.refreshStatus()) {
+                                ShizukuStatus.PERMISSION_REQUIRED -> shizukuBridge.requestPermission()
+                                ShizukuStatus.STOPPED -> shizukuBridge.openShizukuApp(ctx)
+                                else -> shizukuBridge.refreshAndAutoBind()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = when (shizukuStatus) {
+                                ShizukuStatus.READY -> "Shizuku Siap (Refresh)"
+                                ShizukuStatus.PERMISSION_REQUIRED -> "Izinkan Shizuku"
+                                ShizukuStatus.STOPPED -> "Buka Shizuku"
+                                ShizukuStatus.NOT_INSTALLED -> "Shizuku Belum Ada"
+                                else -> "Hubungkan Shizuku"
+                            },
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+        }
+
         // WAKE WORD & DEFAULT DIGITAL ASSISTANT ("HEY GOOGLE" STYLE SUMMON)
         SectionLabel("Panggil Seperti 'Hey Google'")
-        val ctx = LocalContext.current
         MinimalCard {
             SettingToggleRow(
                 title = "Wake Word Offline \"Sky\" / \"Halo Sky\"",

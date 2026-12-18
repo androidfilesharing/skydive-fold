@@ -93,6 +93,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder
@@ -123,8 +125,10 @@ class SkydiveAccessibilityService :
     override val viewModelStore: ViewModelStore get() = store
 
     private var lastForegroundPackage: String = ""
+    @Volatile
     private var lastScreenshotTimestampMs: Long = 0L
-    private var cachedScreenshotPair: Pair<String?, Boolean>? = null
+    private var cachedScreenshotTriple: Triple<String?, Boolean, String>? = null
+    private val screenshotMutex = Mutex()
     private var cachedInstalledAppsHint: String? = null
 
     private var overlayWindowContext: Context? = null
@@ -157,7 +161,9 @@ class SkydiveAccessibilityService :
     private var lastDisplayConfigKey: Triple<Int, Int, Int> = Triple(0, 0, 0)
     private val autoDodgeRunnable = Runnable { evaluateOrbAutoDodge() }
 
-    private val deviceControls: DeviceControlManager by lazy { DeviceControlManager(applicationContext) }
+    private val deviceControls: DeviceControlManager by lazy {
+        DeviceControlManager(applicationContext, SkydiveApp.instance.shizukuBridge)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -193,6 +199,8 @@ class SkydiveAccessibilityService :
         // Dismiss any lingering "Mode m-Banking" reminder notification now that Accessibility is back ON!
         cancelBankingModeNotification()
         orbHiddenForBankingApp = false
+        SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = false
+        SkydiveApp.instance.shizukuBridge.refreshAndAutoBind()
         AccessibilityShortcutHelper.requestTilesRefresh(applicationContext)
 
         // Automatically show the minimalist Skydive orb as soon as Accessibility connects!
@@ -239,7 +247,7 @@ class SkydiveAccessibilityService :
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        cachedScreenshotPair = null
+        cachedScreenshotTriple = null
         cachedInstalledAppsHint = null
         SkydiveHttpClient.evictIdleConnections()
         mainExecutor.execute {
@@ -292,6 +300,7 @@ class SkydiveAccessibilityService :
 
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isTransientSystemUi) {
                 if (BankingAppDetector.isBankingOrWalletApp(pkg)) {
+                    SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
                     // Respect banking privacy & anti-overlay security: pause Live/mic/WakeWord & hide Orb automatically!
                     if (SkydiveApp.instance.liveEngine.state.value.isActive) {
                         SkydiveApp.instance.liveEngine.stopSession("Mode privasi m-Banking")
@@ -311,8 +320,11 @@ class SkydiveAccessibilityService :
                     return
                 } else if (orbHiddenForBankingApp) {
                     orbHiddenForBankingApp = false
+                    SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = false
                     Log.d("SkydivePrivacy", "Left banking app -> restoring Skydive Orb ($pkg)")
                     showOrbOverlay()
+                } else {
+                    SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = false
                 }
             }
 
@@ -335,6 +347,11 @@ class SkydiveAccessibilityService :
             if (liveEngine.hasPendingConfirmation()) {
                 // Cancel ONLY the pending 3s countdown / hard-confirm cleanly without ending Live!
                 liveEngine.resolveLiveConfirmation(false)
+                return true
+            }
+            if (liveEngine.isAutonomousTaskActive()) {
+                // Cancel ONLY the delegated autonomous task cleanly & keep Live Voice Shell listening!
+                liveEngine.cancelAutonomousTask("Tugas otonom dihentikan lewat Volume Bawah")
                 return true
             }
             val liveStatus = liveEngine.state.value.status
@@ -629,6 +646,9 @@ class SkydiveAccessibilityService :
     ): Boolean {
         return drawerOpen ||
             live.pendingConfirmation != null ||
+            ui.phase == AgentPhase.AWAITING_CONFIRMATION ||
+            ui.phase == AgentPhase.SECURE_HANDOFF ||
+            live.isAutonomousTaskActive ||
             live.status == LiveConnectionStatus.CONNECTING ||
             (live.status == LiveConnectionStatus.ACTING && live.toolStatus.isNotBlank()) ||
             (live.isActive && (live.aiTranscript.isNotBlank() || live.userTranscript.isNotBlank() || live.transientNotice.isNotBlank())) ||
@@ -639,9 +659,7 @@ class SkydiveAccessibilityService :
                     ui.phase == AgentPhase.ACTING ||
                     ui.phase == AgentPhase.DONE ||
                     ui.phase == AgentPhase.GUIDING ||
-                    ui.phase == AgentPhase.ERROR ||
-                    ui.phase == AgentPhase.AWAITING_CONFIRMATION ||
-                    ui.phase == AgentPhase.SECURE_HANDOFF
+                    ui.phase == AgentPhase.ERROR
                 ))
     }
 
@@ -820,6 +838,10 @@ class SkydiveAccessibilityService :
                 // 1-Tap Instant Barge-In: silence Sky immediately & keep Live listening!
                 liveEngine.bargeInNow("Disela lewat ketukan Orb")
             }
+            isLiveActive && liveEngine.isAutonomousTaskActive() -> {
+                // 1-Tap while Autonomous Agent runs: stop the task cleanly & keep Voice Shell listening!
+                liveEngine.cancelAutonomousTask("Tugas otonom dibatalkan lewat Orb")
+            }
             isLiveActive -> liveEngine.stopSession("Sesi Live dimatikan")
             isWorking -> orchestrator.stop("")
             voice.handsFreeEnabled.value -> {
@@ -896,6 +918,8 @@ class SkydiveAccessibilityService :
         mainExecutor.execute {
             Log.d("SkydivePrivacy", "Entering safe Mode m-Banking -> pausing all services & calling disableSelf()")
             orbHiddenForBankingApp = false
+            SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
+            SkydiveApp.instance.shizukuBridge.unbindQuietly()
             SkydiveApp.instance.liveEngine.stopSession("Mode m-Banking aktif")
             SkydiveApp.instance.orchestrator.stop("Mode m-Banking aktif")
             SkydiveApp.instance.voiceController.stopHandsFree()
@@ -1125,107 +1149,139 @@ class SkydiveAccessibilityService :
     }
 
     // =========================================================================
-    // Automatic Background Smart Vision (AccessibilityService.takeScreenshot)
+    // Automatic Background Smart Vision (Shizuku Turbo 0-Throttle -> A11y Fallback)
     // =========================================================================
 
     private suspend fun takeSilentBackgroundScreenshot(
         nodes: List<UiNode>,
         extraSensitiveRects: List<NodeRect>,
-        forceFresh: Boolean
-    ): Pair<String?, Boolean> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return (null to false)
+        forceFresh: Boolean,
+        drawMarks: Boolean = true,
+        highRes: Boolean = false,
+        activePackage: String = ""
+    ): Triple<String?, Boolean, String> = screenshotMutex.withLock {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock Triple(null, false, "")
 
-        // Respect Android's 1-second takeScreenshot throttle cleanly.
-        // When forceFresh=true (post-action inspection), NEVER serve a stale pre-action JPEG!
-        val now = System.currentTimeMillis()
-        val elapsedSinceLast = now - lastScreenshotTimestampMs
-        if (elapsedSinceLast < 1050L) {
-            if (!forceFresh) {
-                cachedScreenshotPair?.let { return it }
+        val shizuku = SkydiveApp.instance.shizukuBridge
+        val shizukuReady = shizuku.isReady && !BankingAppDetector.isBankingOrWalletApp(activePackage)
+
+        // Path 1: Shizuku Privileged Turbo `screencap -p` (ZERO 1-second Android A11y throttle!)
+        var softBitmap: Bitmap? = null
+        var failedSecure = false
+        if (shizukuReady) {
+            softBitmap = shizuku.captureScreenBitmap(activePackage)
+            if (softBitmap != null) {
+                lastScreenshotTimestampMs = System.currentTimeMillis()
             }
-            delay(1050L - elapsedSinceLast)
         }
 
-        val rawDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
-        lastScreenshotTimestampMs = System.currentTimeMillis()
+        // Path 2: Pure Android AccessibilityService.takeScreenshot() (100% seamless fallback!)
+        if (softBitmap == null) {
+            val now = System.currentTimeMillis()
+            val elapsedSinceLast = now - lastScreenshotTimestampMs
+            if (elapsedSinceLast < 1050L) {
+                if (!forceFresh && drawMarks && !highRes) {
+                    cachedScreenshotTriple?.let { return@withLock it }
+                }
+                delay(1050L - elapsedSinceLast)
+            }
 
-        // Run HardwareBuffer -> ARGB_8888 copy OFF the Main Thread on dedicated screenshotExecutor!
-        runCatching {
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                screenshotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        val buffer = screenshot.hardwareBuffer
-                        try {
-                            val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                            if (hwBitmap == null) {
+            val rawDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
+            lastScreenshotTimestampMs = System.currentTimeMillis()
+
+            // Run HardwareBuffer -> ARGB_8888 copy OFF the Main Thread on dedicated screenshotExecutor!
+            runCatching {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val buffer = screenshot.hardwareBuffer
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                if (hwBitmap == null) {
+                                    rawDeferred.complete(null to false)
+                                    return
+                                }
+                                val copied = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBitmap.recycle()
+                                if (!rawDeferred.complete(copied to false)) {
+                                    copied?.recycle()
+                                }
+                            } catch (t: Throwable) {
+                                Log.e("SkydiveVision", "Screenshot copy error: ${t.message}")
                                 rawDeferred.complete(null to false)
-                                return
+                            } finally {
+                                runCatching { buffer.close() }
                             }
-                            val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                            hwBitmap.recycle()
-                            // If caller timed out/cancelled before callback fired, recycle immediately -> 0 leak!
-                            if (!rawDeferred.complete(softBitmap to false)) {
-                                softBitmap?.recycle()
-                            }
-                        } catch (t: Throwable) {
-                            Log.e("SkydiveVision", "Screenshot copy error: ${t.message}")
-                            rawDeferred.complete(null to false)
-                        } finally {
-                            runCatching { buffer.close() }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w("SkydiveVision", "takeScreenshot failed code=$errorCode")
+                            val isSecureWindow = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                            rawDeferred.complete(null to isSecureWindow)
                         }
                     }
-
-                    override fun onFailure(errorCode: Int) {
-                        Log.w("SkydiveVision", "takeScreenshot failed code=$errorCode")
-                        // Android API 30-36: ERROR_TAKE_SCREENSHOT_SECURE_WINDOW == 6 (NOT 4 which is INVALID_DISPLAY!)
-                        val isSecureWindow = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
-                        rawDeferred.complete(null to isSecureWindow)
-                    }
-                }
-            )
-        }.onFailure {
-            rawDeferred.complete(null to false)
-        }
-
-        val (softBitmap, failedSecure) = try {
-            withTimeoutOrNull(2800L) { rawDeferred.await() } ?: run {
-                // Cancel deferred so late onSuccess immediately recycles any allocated bitmap
-                rawDeferred.cancel()
-                null to false
+                )
+            }.onFailure {
+                rawDeferred.complete(null to false)
             }
-        } catch (t: Throwable) {
-            rawDeferred.cancel()
-            throw t
+
+            val a11yRes = try {
+                withTimeoutOrNull(2800L) { rawDeferred.await() } ?: run {
+                    rawDeferred.cancel()
+                    null to false
+                }
+            } catch (t: Throwable) {
+                rawDeferred.cancel()
+                throw t
+            }
+            softBitmap = a11yRes.first
+            failedSecure = a11yRes.second
         }
 
-        if (softBitmap == null) return (null to failedSecure)
+        val bitmap = softBitmap ?: return@withLock Triple(null, failedSecure, "")
 
-        // Heavy downscaling, Set-of-Mark drawing, and JPEG Base64 encoding off Main Thread!
-        return withContext(Dispatchers.Default) {
+        // Heavy perceptual hash, Privacy Shield redaction, SoM/grid drawing, and JPEG encoding off Main Thread!
+        return@withLock withContext(Dispatchers.Default) {
             try {
-                val isSecure = SetOfMarkRenderer.isLikelyFlagSecureFrame(softBitmap)
+                val isSecure = SetOfMarkRenderer.isLikelyFlagSecureFrame(bitmap)
+                val dHash = if (isSecure) "" else SetOfMarkRenderer.computePerceptualDHash(bitmap)
                 val encoded = if (isSecure) {
                     null
                 } else {
                     val redact = SkydiveApp.instance.configStore.config.value.enablePrivacyRedaction
+                    val shortEdge = if (highRes) {
+                        SetOfMarkRenderer.AUTONOMOUS_HD_SHORT_EDGE
+                    } else {
+                        SetOfMarkRenderer.LIVE_STREAM_SHORT_EDGE
+                    }
+                    val quality = if (highRes) {
+                        SetOfMarkRenderer.AUTONOMOUS_HD_JPEG_QUALITY
+                    } else {
+                        SetOfMarkRenderer.LIVE_JPEG_QUALITY
+                    }
                     SetOfMarkRenderer.renderAnnotatedBase64(
-                        source = softBitmap,
+                        source = bitmap,
                         nodes = nodes,
-                        drawMarks = true,
+                        drawMarks = drawMarks,
                         redactSecrets = redact,
-                        extraSensitiveRects = extraSensitiveRects
+                        extraSensitiveRects = extraSensitiveRects,
+                        targetShortEdge = shortEdge,
+                        jpegQuality = quality,
+                        drawCoordinateGrid = !drawMarks || nodes.size < 8
                     )
                 }
-                val pair = encoded to isSecure
-                cachedScreenshotPair = pair
-                pair
+                val result = Triple(encoded, isSecure, dHash)
+                if (drawMarks && !highRes) {
+                    cachedScreenshotTriple = result
+                }
+                result
             } catch (t: Throwable) {
                 Log.e("SkydiveVision", "Render SoM error: ${t.message}")
-                null to false
+                Triple(null, false, "")
             } finally {
-                softBitmap.recycle()
+                bitmap.recycle()
             }
         }
     }
@@ -1303,7 +1359,12 @@ class SkydiveAccessibilityService :
         }
     }
 
-    override suspend fun captureSnapshot(includeScreenshot: Boolean, forceFresh: Boolean): ScreenSnapshot {
+    override suspend fun captureSnapshot(
+        includeScreenshot: Boolean,
+        forceFresh: Boolean,
+        drawMarks: Boolean,
+        highRes: Boolean
+    ): ScreenSnapshot {
         refreshDisplayMetrics()
         val geometry = SkydiveApp.instance.foldDisplayManager.geometry.value
 
@@ -1336,11 +1397,20 @@ class SkydiveAccessibilityService :
         val pruned = UiTreePruner.prune(rawElements, geometry)
         var base64: String? = null
         var isFlagSecure = false
+        var pixelHash = ""
         if (includeScreenshot) {
             val extraSensitiveRects = UiTreePruner.extractAllSensitiveRects(rawElements, geometry)
-            val (img, secure) = takeSilentBackgroundScreenshot(pruned, extraSensitiveRects, forceFresh)
+            val (img, secure, dHash) = takeSilentBackgroundScreenshot(
+                nodes = pruned,
+                extraSensitiveRects = extraSensitiveRects,
+                forceFresh = forceFresh,
+                drawMarks = drawMarks,
+                highRes = highRes,
+                activePackage = pkgName
+            )
             base64 = img
             isFlagSecure = secure
+            pixelHash = dHash
         }
 
         return ScreenSnapshot(
@@ -1351,7 +1421,8 @@ class SkydiveAccessibilityService :
             isFlagSecureDetected = isFlagSecure,
             installedAppsHint = getInstalledAppsHint(),
             visibleWindowPackages = visiblePkgs,
-            isKeyboardOpen = keyboardOpen
+            isKeyboardOpen = keyboardOpen,
+            visualPixelHash = pixelHash
         )
     }
 
@@ -1497,9 +1568,11 @@ class SkydiveAccessibilityService :
         if (action !is AgentAction.Wait &&
             action !is AgentAction.GuideHighlight &&
             action !is AgentAction.RequestSecureHandoff &&
+            action !is AgentAction.AskUser &&
+            action !is AgentAction.UnknownAction &&
             action !is AgentAction.Done
         ) {
-            cachedScreenshotPair = null
+            cachedScreenshotTriple = null
         }
         return when (action) {
             is AgentAction.TapNode -> {
@@ -1586,12 +1659,18 @@ class SkydiveAccessibilityService :
                     }
                 }
 
-                // 2. Tap to focus when nothing matching is focused yet (prioritizing explicit som_id!)
+                // 2. Tap to focus when nothing matching is focused yet (prioritizing explicit som_id, then xNorm/yNorm!)
                 if (focused == null) {
-                    val tapTarget = explicitTargetNode ?: snapshot.nodes.firstOrNull { it.isEditable }
+                    val tapTarget = explicitTargetNode ?: if (action.xNorm == null && action.yNorm == null) {
+                        snapshot.nodes.firstOrNull { it.isEditable }
+                    } else null
                     if (tapTarget != null) {
                         performTap(tapTarget.boundsPx.centerX.toFloat(), tapTarget.boundsPx.centerY.toFloat())
-                        delay(420L)
+                        delay(380L)
+                    } else if (action.xNorm != null && action.yNorm != null) {
+                        val (px, py) = geom.toPixels(action.xNorm, action.yNorm)
+                        performTap(px, py)
+                        delay(380L)
                     }
 
                     focused = withContext(Dispatchers.Main) {
@@ -1681,9 +1760,42 @@ class SkydiveAccessibilityService :
                     }
                 }
 
-                // Auto-submit fallback for apps like Tokopedia/Shopee that ignore ACTION_IME_ENTER
-                // and put an explicit "Cari" / "Search" button right next to the search bar!
-                if (typedResult.first && action.submit && !action.clearOnly) {
+                var finalTypedOk = typedResult.first
+                val shizuku = SkydiveApp.instance.shizukuBridge
+
+                // Shizuku WebView / Flutter / IG Story / Custom Canvas Typing Fallback (100% Unicode via Clipboard + KEYCODE_PASTE!)
+                if (!finalTypedOk && shizuku.isReady) {
+                    finalTypedOk = if (action.clearOnly) {
+                        shizuku.selectAllAndDelete(snapshot.packageName)
+                    } else {
+                        if (!action.append) {
+                            shizuku.selectAllAndDelete(snapshot.packageName)
+                            delay(50L)
+                        }
+                        val clipSet = withContext(Dispatchers.Main) {
+                            runCatching {
+                                val cm = getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("skydive_input", action.text))
+                                true
+                            }.getOrDefault(false)
+                        }
+                        if (clipSet) {
+                            delay(45L)
+                            val pasted = shizuku.keyEvent(KeyEvent.KEYCODE_PASTE, snapshot.packageName)
+                            if (pasted) true else shizuku.injectAsciiText(action.text, snapshot.packageName)
+                        } else {
+                            shizuku.injectAsciiText(action.text, snapshot.packageName)
+                        }
+                    }
+                    if (finalTypedOk && action.submit && !action.clearOnly) {
+                        delay(120L)
+                        shizuku.keyEvent(KeyEvent.KEYCODE_ENTER, snapshot.packageName)
+                    }
+                }
+
+                // Auto-submit fallback for apps like Tokopedia/Shopee that ignore ACTION_IME_ENTER:
+                // Use Shizuku KEYCODE_ENTER first, then scan FRESH live UI tree (not stale pre-typing snapshot!)
+                if (finalTypedOk && action.submit && !action.clearOnly) {
                     delay(260L)
                     val stillShowingSameInput = withContext(Dispatchers.Main) {
                         val cur = runCatching { super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
@@ -1691,24 +1803,40 @@ class SkydiveAccessibilityService :
                         cur != null && curText.equals(effectiveText, ignoreCase = true)
                     }
                     if (stillShowingSameInput) {
-                        val submitBtn = snapshot.nodes.firstOrNull { n ->
-                            val lbl = n.displayLabel.lowercase().trim()
-                            val sameRow = kotlin.math.abs(n.boundsPx.centerY - typedResult.third.centerY()) <= 110
-                            sameRow && n.isClickable && !n.isEditable &&
-                                lbl in setOf("cari", "search", "go", "telusuri")
+                        var submittedViaKey = false
+                        if (shizuku.isReady) {
+                            submittedViaKey = shizuku.keyEvent(KeyEvent.KEYCODE_ENTER, snapshot.packageName)
+                            if (submittedViaKey) delay(220L)
                         }
-                        if (submitBtn != null) {
-                            Log.d("SkydiveAgent", "Auto-tapping adjacent submit button '${submitBtn.displayLabel}'")
-                            performTap(submitBtn.boundsPx.centerX.toFloat(), submitBtn.boundsPx.centerY.toFloat())
+                        val freshSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
+                        val stillUnchanged = freshSnap.nodes.any {
+                            it.isEditable && it.text.equals(effectiveText, ignoreCase = true)
+                        }
+                        if (!submittedViaKey || stillUnchanged) {
+                            val submitBtn = freshSnap.nodes.firstOrNull { n ->
+                                val lbl = n.displayLabel.lowercase().trim()
+                                val sameRow = typedResult.third.isEmpty ||
+                                    kotlin.math.abs(n.boundsPx.centerY - typedResult.third.centerY()) <= 140
+                                sameRow && n.isClickable && !n.isEditable &&
+                                    lbl in setOf("cari", "search", "go", "telusuri", "kirim", "send")
+                            }
+                            if (submitBtn != null) {
+                                Log.d("SkydiveAgent", "Auto-tapping fresh adjacent submit button '${submitBtn.displayLabel}'")
+                                performTap(submitBtn.boundsPx.centerX.toFloat(), submitBtn.boundsPx.centerY.toFloat())
+                            }
                         }
                     }
                 }
-                if (typedResult.first) {
+                if (finalTypedOk) {
                     if (action.clearOnly) "Kolom dikosongkan" else "Teks terisi"
                 } else {
                     "Kolom input tidak ditemukan"
                 }
             }
+
+            is AgentAction.PressKey -> executePressKey(action.keyName, snapshot.packageName)
+
+            is AgentAction.ScrollAndFind -> executeScrollAndFind(action, geom)
 
             is AgentAction.Swipe -> {
                 val count = action.repeat.coerceIn(1, 4)
@@ -1764,14 +1892,132 @@ class SkydiveAccessibilityService :
             )
 
             is AgentAction.Wait -> {
-                delay(action.durationMs)
-                "Menunggu selesai"
+                val expected = action.expectedText?.trim().orEmpty()
+                if (expected.isNotBlank()) {
+                    val deadline = System.currentTimeMillis() + action.durationMs.coerceIn(500L, 6000L)
+                    var matched = false
+                    while (System.currentTimeMillis() < deadline) {
+                        val live = captureSnapshot(includeScreenshot = false, forceFresh = true)
+                        if (live.nodes.any { it.displayLabel.contains(expected, ignoreCase = true) }) {
+                            matched = true
+                            break
+                        }
+                        delay(180L)
+                    }
+                    if (matched) "Elemen '$expected' muncul di layar" else "Timeout menunggu '$expected'"
+                } else {
+                    delay(action.durationMs.coerceIn(200L, 5000L))
+                    "Menunggu selesai"
+                }
             }
 
             is AgentAction.GuideHighlight,
             is AgentAction.RequestSecureHandoff,
+            is AgentAction.AskUser,
+            is AgentAction.UnknownAction,
             is AgentAction.Done -> "OK"
         }
+    }
+
+    private suspend fun executePressKey(keyName: String, activePackage: String): String {
+        val k = keyName.lowercase().trim()
+        val shizuku = SkydiveApp.instance.shizukuBridge
+        if (k == "select_all") {
+            if (shizuku.isReady && shizuku.selectAllAndDelete(activePackage)) return "Teks dipilih & dihapus"
+            val ok = withContext(Dispatchers.Main) {
+                val target = runCatching { super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                val len = target?.text?.length ?: 0
+                if (target != null && len > 0) {
+                    val args = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                    }
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+                } else false
+            }
+            return if (ok) "Semua teks dipilih" else "Gagal memilih teks"
+        }
+        val keyCode = when (k) {
+            "enter", "submit", "go" -> KeyEvent.KEYCODE_ENTER
+            "del", "backspace", "delete" -> KeyEvent.KEYCODE_DEL
+            "tab" -> KeyEvent.KEYCODE_TAB
+            "escape", "esc" -> KeyEvent.KEYCODE_ESCAPE
+            "search" -> KeyEvent.KEYCODE_SEARCH
+            "copy" -> KeyEvent.KEYCODE_COPY
+            "paste" -> KeyEvent.KEYCODE_PASTE
+            "cut" -> KeyEvent.KEYCODE_CUT
+            "dpad_up" -> KeyEvent.KEYCODE_DPAD_UP
+            "dpad_down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "dpad_left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "dpad_right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "dpad_center" -> KeyEvent.KEYCODE_DPAD_CENTER
+            else -> return "Tombol '$keyName' tidak dikenal"
+        }
+        if (shizuku.isReady && shizuku.keyEvent(keyCode, activePackage)) {
+            return "Tombol $k ditekan"
+        }
+        // Graceful pure-Accessibility fallback when Shizuku is off
+        val a11yOk = withContext(Dispatchers.Main) {
+            when (k) {
+                "enter", "submit", "go", "search" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val focused = runCatching { super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                        focused?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
+                    } else false
+                }
+                "paste" -> runCatching {
+                    super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }.getOrDefault(false) == true
+                "copy" -> runCatching {
+                    super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                }.getOrDefault(false) == true
+                "cut" -> runCatching {
+                    super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                }.getOrDefault(false) == true
+                "escape", "esc" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                else -> false
+            }
+        }
+        return if (a11yOk) "Tombol $k ditekan" else "Tombol $k butuh Shizuku aktif atau gunakan ketuk layar"
+    }
+
+    private suspend fun executeScrollAndFind(
+        action: AgentAction.ScrollAndFind,
+        geom: com.skydive.fold.core.fold.DisplayGeometry
+    ): String {
+        val query = action.query.trim()
+        if (query.isBlank()) return "Kata kunci pencarian kosong"
+        val maxScrolls = action.maxScrolls.coerceIn(1, 8)
+        var lastFp = ""
+        for (attempt in 0..maxScrolls) {
+            val liveSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
+            val best = LiveTargetLockOn.findBestMatches(liveSnap.nodes, query).firstOrNull()
+            if (best != null) {
+                return if (action.tapWhenFound) {
+                    val liveTarget = resolveLiveLockOnTarget(best) ?: best
+                    val ok = performTap(liveTarget.boundsPx.centerX.toFloat(), liveTarget.boundsPx.centerY.toFloat())
+                    if (ok) "Ditemukan & diketuk: '${liveTarget.displayLabel}'" else "Ditemukan '${liveTarget.displayLabel}' namun gagal ketuk"
+                } else {
+                    "Ditemukan di layar: [${best.somId}] '${best.displayLabel}'"
+                }
+            }
+            if (attempt == maxScrolls) break
+            val curFp = liveSnap.stateFingerprint
+            if (attempt > 0 && curFp == lastFp) {
+                return "Sudah sampai ujung daftar — '$query' tidak ditemukan"
+            }
+            lastFp = curFp
+            performSwipe(
+                direction = action.direction,
+                w = geom.widthPx,
+                h = geom.heightPx,
+                distanceFraction = 0.56f,
+                pane = action.pane,
+                activePackage = liveSnap.packageName
+            )
+            delay(320L)
+        }
+        return "Tidak menemukan '$query' setelah $maxScrolls kali geser"
     }
 
     override fun showTapIndicator(xNorm: Int, yNorm: Int) = Unit
@@ -1896,7 +2142,7 @@ class SkydiveAccessibilityService :
 
     private suspend fun performTap(x: Float, y: Float): Boolean {
         dodgeOrbIfNearPoint(x, y)
-        return withOverlayTouchPassThrough {
+        val a11yOk = withOverlayTouchPassThrough {
             withContext(Dispatchers.Main) {
                 val path = Path().apply { moveTo(x, y) }
                 val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
@@ -1918,11 +2164,17 @@ class SkydiveAccessibilityService :
                 if (!dispatched) false else (withTimeoutOrNull(1400L) { deferred.await() } ?: true)
             }
         }
+        if (a11yOk) return true
+        // Shizuku fallback unblocks PackageInstaller, Permission Prompts, & anti-accessibility views!
+        val shizuku = SkydiveApp.instance.shizukuBridge
+        return if (shizuku.isReady) {
+            shizuku.tap(x.toInt(), y.toInt(), lastForegroundPackage)
+        } else false
     }
 
     private suspend fun performLongPress(x: Float, y: Float, durationMs: Long = 750L): Boolean {
         dodgeOrbIfNearPoint(x, y)
-        return withOverlayTouchPassThrough {
+        val a11yOk = withOverlayTouchPassThrough {
             withContext(Dispatchers.Main) {
                 val path = Path().apply { moveTo(x, y) }
                 val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(450L, 2500L))
@@ -1944,6 +2196,11 @@ class SkydiveAccessibilityService :
                 if (!dispatched) false else (withTimeoutOrNull(durationMs + 1200L) { deferred.await() } ?: true)
             }
         }
+        if (a11yOk) return true
+        val shizuku = SkydiveApp.instance.shizukuBridge
+        return if (shizuku.isReady) {
+            shizuku.swipe(x.toInt(), y.toInt(), x.toInt(), y.toInt(), durationMs.toInt(), lastForegroundPackage)
+        } else false
     }
 
     private suspend fun performDoubleTap(x: Float, y: Float): Boolean {
@@ -1961,7 +2218,7 @@ class SkydiveAccessibilityService :
         durationMs: Long = 450L
     ): Boolean {
         dodgeOrbIfNearPoint(sx, sy)
-        return withOverlayTouchPassThrough {
+        val a11yOk = withOverlayTouchPassThrough {
             withContext(Dispatchers.Main) {
                 val path = Path().apply {
                     moveTo(sx, sy)
@@ -1986,6 +2243,11 @@ class SkydiveAccessibilityService :
                 if (!dispatched) false else (withTimeoutOrNull(durationMs + 1400L) { deferred.await() } ?: true)
             }
         }
+        if (a11yOk) return true
+        val shizuku = SkydiveApp.instance.shizukuBridge
+        return if (shizuku.isReady) {
+            shizuku.swipe(sx.toInt(), sy.toInt(), ex.toInt(), ey.toInt(), durationMs.toInt(), lastForegroundPackage)
+        } else false
     }
 
     /**
@@ -2378,7 +2640,7 @@ class SkydiveAccessibilityService :
         return if (node.isEditable || node.isFocusable) node else null
     }
 
-    private fun launchApp(packageName: String, appName: String): Pair<String, String?> {
+    private suspend fun launchApp(packageName: String, appName: String): Pair<String, String?> {
         val pm = packageManager
         val direct = if (packageName.isNotBlank()) pm.getLaunchIntentForPackage(packageName) else null
         val intent = direct ?: findInstalledAppByLabel(appName)
@@ -2389,7 +2651,12 @@ class SkydiveAccessibilityService :
             startActivity(intent)
             "Aplikasi dibuka" to resolvedPkg
         }.getOrElse { err ->
-            "Gagal membuka \"$appName\": ${err.message}" to null
+            val shizuku = SkydiveApp.instance.shizukuBridge
+            if (shizuku.isReady && !resolvedPkg.isNullOrBlank() && shizuku.launchPackageViaAm(resolvedPkg)) {
+                "Aplikasi dibuka" to resolvedPkg
+            } else {
+                "Gagal membuka \"$appName\": ${err.message}" to null
+            }
         }
     }
 
@@ -2424,7 +2691,7 @@ class SkydiveAccessibilityService :
         return bestPkg?.let { pm.getLaunchIntentForPackage(it) }
     }
 
-    private fun launchDeepIntent(action: AgentAction.LaunchDeepIntent): String {
+    private suspend fun launchDeepIntent(action: AgentAction.LaunchDeepIntent): String {
         return runCatching {
             val intent = when (action.intentKind) {
                 DeepIntentKind.MAPS_SEARCH -> {
@@ -2497,8 +2764,18 @@ class SkydiveAccessibilityService :
                 }
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-            "Intent dijalankan"
+            try {
+                startActivity(intent)
+                "Intent dijalankan"
+            } catch (err: Throwable) {
+                val shizuku = SkydiveApp.instance.shizukuBridge
+                val dataStr = intent.dataString
+                if (shizuku.isReady && !dataStr.isNullOrBlank() && shizuku.launchUriViaAm(dataStr, intent.`package`)) {
+                    "Intent dijalankan"
+                } else {
+                    throw err
+                }
+            }
         }.getOrElse { e -> "Gagal jalankan intent: ${e.message}" }
     }
 

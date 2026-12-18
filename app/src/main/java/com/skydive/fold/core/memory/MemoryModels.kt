@@ -22,7 +22,11 @@ data class StepSummary(
     val tier: String,
     val actionSummary: String,
     val outcome: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val thought: String = "",
+    val packageName: String = "",
+    val screenChanged: Boolean = true,
+    val uiDiffNote: String = ""
 )
 
 data class WorkingMemoryState(

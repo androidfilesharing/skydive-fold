@@ -227,7 +227,8 @@ fun OverlayCaptionAndDrawerHud(
     }
 
     // Auto-fade Live caption, user transcript, AND Live ERROR cleanly so passive HUD never lingers!
-    LaunchedEffect(liveState.status, liveState.aiTranscript, liveState.userTranscript, liveState.errorMessage) {
+    LaunchedEffect(liveState.status, liveState.aiTranscript, liveState.userTranscript, liveState.errorMessage, liveState.isAutonomousTaskActive) {
+        if (liveState.isAutonomousTaskActive) return@LaunchedEffect
         if (liveState.status == LiveConnectionStatus.LISTENING && liveState.aiTranscript.isNotBlank()) {
             val len = liveState.aiTranscript.length
             val fadeMs = when {
@@ -297,10 +298,14 @@ fun OverlayCaptionAndDrawerHud(
             liveConfirm != null ->
                 if (liveConfirm.isAutoCountdown) "${liveConfirm.title} dalam $countdownDisplaySec dtk"
                 else liveConfirm.title
+            uiState.phase == AgentPhase.SECURE_HANDOFF ->
+                uiState.handoffReason ?: "Selesaikan layar aman secara manual"
             liveState.status == LiveConnectionStatus.CONNECTING ->
                 liveState.toolStatus.ifBlank { "Menghubungkan..." }
             liveState.isActive && liveState.transientNotice.isNotBlank() ->
                 liveState.transientNotice
+            liveState.isAutonomousTaskActive && liveState.toolStatus.isNotBlank() ->
+                liveState.toolStatus
             liveState.status == LiveConnectionStatus.ACTING && liveState.toolStatus.isNotBlank() ->
                 liveState.toolStatus
             liveState.isActive && liveState.aiTranscript.isNotBlank() ->
@@ -324,8 +329,6 @@ fun OverlayCaptionAndDrawerHud(
                     if (it.secondsRemaining > 0) "${it.description} (${it.secondsRemaining}s)"
                     else "${it.description} · Ketuk Lanjut / Batal"
                 } ?: ""
-            uiState.phase == AgentPhase.SECURE_HANDOFF ->
-                uiState.handoffReason ?: "Selesaikan layar aman secara manual"
             else -> ""
         }
     }
@@ -367,21 +370,23 @@ fun OverlayCaptionAndDrawerHud(
                         .verticalScroll(rememberScrollState())
                 ) {
                     val isShowingNotice = liveConfirm == null && liveState.isActive && liveState.transientNotice.isNotBlank()
-                    val isShowingTool = liveConfirm == null && !isShowingNotice &&
+                    val isShowingAutonomous = liveConfirm == null && !isShowingNotice && liveState.isAutonomousTaskActive
+                    val isShowingTool = liveConfirm == null && !isShowingNotice && !isShowingAutonomous &&
                         liveState.status == LiveConnectionStatus.ACTING && liveState.toolStatus.isNotBlank()
-                    val isShowingUser = liveConfirm == null && !isShowingNotice && !isShowingTool &&
+                    val isShowingUser = liveConfirm == null && !isShowingNotice && !isShowingAutonomous && !isShowingTool &&
                         liveState.isActive && liveState.aiTranscript.isBlank() && liveState.userTranscript.isNotBlank()
 
                     val dotColor = when {
                         liveConfirm != null -> if (liveConfirm.isAutoCountdown) SkydiveColors.Sky else SkydiveColors.Amber
+                        uiState.phase == AgentPhase.SECURE_HANDOFF -> SkydiveColors.Amber
                         isShowingNotice -> SkydiveColors.Amber
+                        isShowingAutonomous -> SkydiveColors.Violet
                         isShowingTool || liveState.status == LiveConnectionStatus.CONNECTING -> SkydiveColors.Sky
                         isShowingUser -> SkydiveColors.Emerald
                         liveState.status == LiveConnectionStatus.SPEAKING -> Color(0xFFF472B6)
                         liveState.status == LiveConnectionStatus.LISTENING -> SkydiveColors.Emerald
                         uiState.phase == AgentPhase.ERROR || liveState.status == LiveConnectionStatus.ERROR -> SkydiveColors.Rose
                         uiState.phase == AgentPhase.AWAITING_CONFIRMATION ||
-                            uiState.phase == AgentPhase.SECURE_HANDOFF ||
                             uiState.phase == AgentPhase.GUIDING -> SkydiveColors.Amber
                         uiState.activeTier == ExecutionTier.LOCAL_FAST -> SkydiveColors.Emerald
                         uiState.activeTier == ExecutionTier.LOCAL_NPU -> SkydiveColors.Violet
@@ -390,7 +395,9 @@ fun OverlayCaptionAndDrawerHud(
                     if (isLiveActive) {
                         val badgeLabel = when {
                             liveConfirm != null -> if (liveConfirm.isAutoCountdown) "CEK" else "AMAN"
+                            uiState.phase == AgentPhase.SECURE_HANDOFF -> "AMAN"
                             isShowingNotice -> "INFO"
+                            isShowingAutonomous -> "AGEN"
                             isShowingTool -> "AKSI"
                             isShowingUser -> "KAMU"
                             isLiveSpeaking -> "SKY"

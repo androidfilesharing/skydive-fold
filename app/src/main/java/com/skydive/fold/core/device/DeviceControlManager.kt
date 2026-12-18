@@ -24,6 +24,7 @@ import android.util.Log
 import android.view.KeyEvent
 import com.skydive.fold.core.routing.AgentAction
 import com.skydive.fold.core.routing.DeviceControlKind
+import com.skydive.fold.core.shizuku.ShizukuBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -40,7 +41,10 @@ import kotlin.math.roundToInt
  * AlarmClock, CalendarContract, MediaStore, Settings.Panel, Accessibility global actions).
  * Zero root, zero private APIs, <50ms execution at Rp 0.
  */
-class DeviceControlManager(private val context: Context) {
+class DeviceControlManager(
+    private val context: Context,
+    private val shizukuBridge: ShizukuBridge? = null
+) {
 
     private val audioManager: AudioManager by lazy {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -102,9 +106,9 @@ class DeviceControlManager(private val context: Context) {
             DeviceControlKind.RINGER_VIBRATE -> setRingerMode(AudioManager.RINGER_MODE_VIBRATE, "Mode getar")
             DeviceControlKind.RINGER_NORMAL -> setRingerMode(AudioManager.RINGER_MODE_NORMAL, "Mode dering normal")
 
-            DeviceControlKind.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Media dijeda / dilanjutkan")
-            DeviceControlKind.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Lompat ke lagu berikutnya")
-            DeviceControlKind.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Kembali ke lagu sebelumnya")
+            DeviceControlKind.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "play-pause", "Media dijeda / dilanjutkan")
+            DeviceControlKind.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "next", "Lompat ke lagu berikutnya")
+            DeviceControlKind.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "previous", "Kembali ke lagu sebelumnya")
 
             DeviceControlKind.TORCH_ON -> setTorch(true)
             DeviceControlKind.TORCH_OFF -> setTorch(false)
@@ -245,7 +249,91 @@ class DeviceControlManager(private val context: Context) {
                 "Mode m-Banking aktif — Aksesibilitas & Orb dijeda agar transaksi aman"
             }
             DeviceControlKind.QUICK_CALCULATE -> action.valueStr.orEmpty().ifBlank { "Perhitungan selesai" }
+
+            DeviceControlKind.WIFI_ON -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setWifiEnabled(true) == true },
+                successMsg = "Wi-Fi dinyalakan",
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS,
+                fallbackAction = Settings.ACTION_WIFI_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Panel Wi-Fi dibuka — aktifkan sakelar Wi-Fi"
+            )
+            DeviceControlKind.WIFI_OFF -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setWifiEnabled(false) == true },
+                successMsg = "Wi-Fi dimatikan",
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS,
+                fallbackAction = Settings.ACTION_WIFI_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Panel Wi-Fi dibuka — matikan sakelar Wi-Fi"
+            )
+            DeviceControlKind.BLUETOOTH_ON -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setBluetoothEnabled(true) == true },
+                successMsg = "Bluetooth dinyalakan",
+                panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                fallbackAction = Settings.ACTION_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan Bluetooth dibuka — nyalakan Bluetooth"
+            )
+            DeviceControlKind.BLUETOOTH_OFF -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setBluetoothEnabled(false) == true },
+                successMsg = "Bluetooth dimatikan",
+                panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                fallbackAction = Settings.ACTION_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan Bluetooth dibuka — matikan Bluetooth"
+            )
+            DeviceControlKind.MOBILE_DATA_ON -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setMobileDataEnabled(true) == true },
+                successMsg = "Data seluler dinyalakan",
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_DATA_ROAMING_SETTINGS,
+                fallbackAction = Settings.ACTION_WIRELESS_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Panel internet dibuka — aktifkan Data Seluler"
+            )
+            DeviceControlKind.MOBILE_DATA_OFF -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setMobileDataEnabled(false) == true },
+                successMsg = "Data seluler dimatikan",
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_DATA_ROAMING_SETTINGS,
+                fallbackAction = Settings.ACTION_WIRELESS_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Panel internet dibuka — matikan Data Seluler"
+            )
+            DeviceControlKind.DND_ON -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setDndEnabled(true) == true },
+                successMsg = "Mode Jangan Ganggu diaktifkan",
+                panelAction = "android.settings.ZEN_MODE_SETTINGS",
+                fallbackAction = Settings.ACTION_SOUND_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan Jangan Ganggu dibuka — aktifkan sekarang"
+            )
+            DeviceControlKind.DND_OFF -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setDndEnabled(false) == true },
+                successMsg = "Mode Jangan Ganggu dimatikan",
+                panelAction = "android.settings.ZEN_MODE_SETTINGS",
+                fallbackAction = Settings.ACTION_SOUND_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan Jangan Ganggu dibuka — matikan sekarang"
+            )
+            DeviceControlKind.DARK_MODE_ON -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setDarkModeEnabled(true) == true },
+                successMsg = "Mode Gelap sistem diaktifkan",
+                panelAction = Settings.ACTION_DISPLAY_SETTINGS,
+                fallbackAction = Settings.ACTION_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan tampilan dibuka — pilih Mode Gelap"
+            )
+            DeviceControlKind.DARK_MODE_OFF -> toggleWithShizukuOrPanel(
+                shizukuOp = { shizukuBridge?.setDarkModeEnabled(false) == true },
+                successMsg = "Mode Terang sistem diaktifkan",
+                panelAction = Settings.ACTION_DISPLAY_SETTINGS,
+                fallbackAction = Settings.ACTION_SETTINGS,
+                panelMsg = "CONTINUE_CLOUD:Pengaturan tampilan dibuka — pilih Mode Terang"
+            )
         }
+    }
+
+    private suspend fun toggleWithShizukuOrPanel(
+        shizukuOp: suspend () -> Boolean,
+        successMsg: String,
+        panelAction: String,
+        fallbackAction: String,
+        panelMsg: String
+    ): String {
+        if (shizukuBridge?.isReady == true && runCatching { shizukuOp() }.getOrDefault(false)) {
+            return successMsg
+        }
+        return openPanel(panelAction, fallbackAction, panelMsg)
     }
 
     private fun resolveStream(streamName: String?): Pair<Int, String> {
@@ -347,7 +435,10 @@ class DeviceControlManager(private val context: Context) {
         }
     }
 
-    private fun dispatchMediaKey(keyCode: Int, successMsg: String): String {
+    private suspend fun dispatchMediaKey(keyCode: Int, shizukuMediaCmd: String, successMsg: String): String {
+        if (shizukuBridge?.isReady == true && shizukuBridge.dispatchMediaCommand(shizukuMediaCmd)) {
+            return successMsg
+        }
         return runCatching {
             val now = SystemClock.uptimeMillis()
             audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
@@ -390,6 +481,9 @@ class DeviceControlManager(private val context: Context) {
         enable: Boolean,
         performGlobalAction: suspend (Int) -> Boolean
     ): String {
+        if (shizukuBridge?.isReady == true && shizukuBridge.setAutoRotate(enable)) {
+            return if (enable) "Rotasi otomatis dinyalakan" else "Rotasi layar dikunci (potret)"
+        }
         if (Settings.System.canWrite(context)) {
             return runCatching {
                 Settings.System.putInt(
@@ -410,6 +504,13 @@ class DeviceControlManager(private val context: Context) {
         targetPct: Int?,
         performGlobalAction: suspend (Int) -> Boolean
     ): String {
+        if (shizukuBridge?.isReady == true) {
+            val curPct = shizukuBridge.getBrightnessPercent() ?: 50
+            val newPct = (targetPct ?: (curPct + deltaPct)).coerceIn(5, 100)
+            if (shizukuBridge.setBrightnessPercent(newPct)) {
+                return "Kecerahan layar diatur ke $newPct%"
+            }
+        }
         if (Settings.System.canWrite(context)) {
             return runCatching {
                 val cr = context.contentResolver

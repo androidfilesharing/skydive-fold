@@ -41,7 +41,7 @@ class GeminiClient(
 
     private val httpClient: OkHttpClient = SkydiveHttpClient.shared.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(if (deepThinking) 26 else 20, TimeUnit.SECONDS)
+        .readTimeout(if (deepThinking) 28 else 16, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -50,28 +50,35 @@ class GeminiClient(
         userPrompt: String,
         screenshotBase64Jpeg: String?
     ): LlmResponse = withContext(Dispatchers.IO) {
-        val requested = modelId.trim().removePrefix("models/")
+        val rawRequested = modelId.trim().removePrefix("models/")
+        val requested = if (rawRequested.isBlank() || com.skydive.fold.core.config.isRetiredGeminiModel(rawRequested)) {
+            if (deepThinking) "gemini-3.8-flash" else "gemini-3.5-flash-lite"
+        } else {
+            rawRequested
+        }
         val cacheKey = "${requested.lowercase()}|deep=$deepThinking"
         val sticky = getStickyHealthyModel(cacheKey)
         val candidates = buildList {
-            if (sticky != null) add(sticky)
-            if (requested !in this) add(requested)
+            if (sticky != null && !isKnownDead404(sticky)) add(sticky)
+            if (requested !in this && !isKnownDead404(requested)) add(requested)
             val defaults = if (deepThinking) {
-                listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash")
+                listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
             } else {
-                listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite")
+                listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash")
             }
             defaults.forEach { m ->
-                if (m !in this) add(m)
+                if (m !in this && !isKnownDead404(m)) add(m)
             }
+            // Safety net: if negative cache cleared everything, still attempt defaults fresh
+            if (isEmpty()) addAll(defaults)
         }
 
         var lastError: Exception? = null
-        // Bound total Gemini cascade budget to 36s so failover to GLM/backup never stalls for 100s+
-        val cascadeDeadlineMs = System.currentTimeMillis() + 36_000L
+        // Tight cascade budget: fast steps fail over to GLM/backup within 24s; deep System-2 within 38s
+        val cascadeDeadlineMs = System.currentTimeMillis() + (if (deepThinking) 38_000L else 24_000L)
         for ((idx, candidateModel) in candidates.withIndex()) {
             if (idx > 0 && System.currentTimeMillis() >= cascadeDeadlineMs) {
-                Log.w(TAG, "Gemini cascade budget (36s) reached; handing off to fallback provider")
+                Log.w(TAG, "Gemini cascade budget reached; handing off to fallback provider")
                 break
             }
             try {
@@ -80,10 +87,11 @@ class GeminiClient(
                 return@withContext res
             } catch (e: RetryableGeminiException) {
                 Log.w(TAG, "Model $candidateModel failed (${e.reason}), cascading (${idx + 1}/${candidates.size})")
+                if (e.reason == "HTTP 404") markDead404(candidateModel)
                 if (candidateModel == sticky) clearStickyModel(cacheKey)
                 lastError = e
             } catch (e: SocketTimeoutException) {
-                Log.w(TAG, "Model $candidateModel timed out (>18s), cascading (${idx + 1}/${candidates.size})")
+                Log.w(TAG, "Model $candidateModel timed out, cascading (${idx + 1}/${candidates.size})")
                 if (candidateModel == sticky) clearStickyModel(cacheKey)
                 lastError = IOException("Timeout ($candidateModel)")
             }
@@ -97,7 +105,8 @@ class GeminiClient(
         cleanModel: String,
         systemPrompt: String,
         userPrompt: String,
-        screenshotBase64Jpeg: String?
+        screenshotBase64Jpeg: String?,
+        omitThinkingConfig: Boolean = false
     ): LlmResponse {
         val started = System.currentTimeMillis()
         // Security: pass Gemini API key in HTTP header instead of URL query string (prevents URL/log leaks)
@@ -121,29 +130,32 @@ class GeminiClient(
         }
 
         val lowerModel = cleanModel.lowercase()
+        val isLiteModel = lowerModel.contains("lite")
         val generationConfig = buildJsonObject {
             put("temperature", 0.2)
             put("maxOutputTokens", 4096)
             put("responseMimeType", "application/json")
-            when {
-                lowerModel.startsWith("gemini-3") || lowerModel.startsWith("gemini-4") -> {
-                    put(
-                        "thinkingConfig",
-                        buildJsonObject {
-                            put("thinkingLevel", if (deepThinking) "HIGH" else "LOW")
-                            put("includeThoughts", false)
-                        }
-                    )
-                }
-                lowerModel.startsWith("gemini-2.5") -> {
-                    put(
-                        "thinkingConfig",
-                        buildJsonObject {
-                            // Sharp reasoning on normal steps (512) + deep System-2 thinking (3072) when complex/stuck!
-                            put("thinkingBudget", if (deepThinking) 3072 else 512)
-                            put("includeThoughts", false)
-                        }
-                    )
+            if (!omitThinkingConfig) {
+                when {
+                    (lowerModel.startsWith("gemini-3") || lowerModel.startsWith("gemini-4")) &&
+                        (!isLiteModel || deepThinking) -> {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("thinkingLevel", if (deepThinking) "HIGH" else "LOW")
+                                put("includeThoughts", false)
+                            }
+                        )
+                    }
+                    lowerModel.startsWith("gemini-2.5") -> {
+                        put(
+                            "thinkingConfig",
+                            buildJsonObject {
+                                put("thinkingBudget", if (deepThinking) 3072 else 512)
+                                put("includeThoughts", false)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -181,6 +193,16 @@ class GeminiClient(
             val rawBody = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 Log.e(TAG, "Gemini HTTP ${resp.code} ($cleanModel): ${rawBody.take(300)}")
+                if (resp.code == 400 && !omitThinkingConfig && rawBody.contains("thinking", ignoreCase = true)) {
+                    Log.w(TAG, "Model $cleanModel rejected thinkingConfig; retrying cleanly without thinkingConfig")
+                    return callSingleModel(
+                        cleanModel = cleanModel,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
+                        screenshotBase64Jpeg = screenshotBase64Jpeg,
+                        omitThinkingConfig = true
+                    )
+                }
                 val readable = "Gemini API ${resp.code} ($cleanModel): ${extractReadableError(rawBody)}"
                 if (resp.code == 503 || resp.code == 429 || resp.code == 404 || resp.code >= 500) {
                     throw RetryableGeminiException("HTTP ${resp.code}", readable)
@@ -269,6 +291,17 @@ class GeminiClient(
         private const val TAG = "SkydiveGemini"
         // Scoped per (requestedModel, deepThinking) so low-cost Auto-Summarizer NEVER downgrades System-2 Deep Brain!
         private val stickyModelsByScope = ConcurrentHashMap<String, Pair<String, Long>>()
+        // 30-min negative cache so retired 404 models are skipped in 0ms
+        private val deadModels404 = ConcurrentHashMap<String, Long>()
+
+        private fun isKnownDead404(model: String): Boolean {
+            val ts = deadModels404[model.lowercase()] ?: return false
+            return System.currentTimeMillis() - ts < 1_800_000L
+        }
+
+        private fun markDead404(model: String) {
+            deadModels404[model.lowercase()] = System.currentTimeMillis()
+        }
 
         private fun getStickyHealthyModel(scopeKey: String): String? {
             val (m, ts) = stickyModelsByScope[scopeKey] ?: return null

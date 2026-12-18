@@ -238,80 +238,78 @@ Summarize the user's recent session in 2-3 ultra-compact Bahasa Indonesia senten
         deepReasoning: Boolean
     ): List<Pair<String, LlmClient>> {
         if (!cfg.enableCloudBrain) return emptyList()
+        val primaryProvider = cfg.effectiveAutonomousProvider
         val orderedProviders = buildList {
-            add(cfg.cloudProvider)
-            listOf(CloudProvider.GEMINI, CloudProvider.ZAI_GLM, CloudProvider.OPENAI, CloudProvider.OPENROUTER).forEach {
-                if (it !in this) add(it)
+            add(primaryProvider)
+            if (cfg.enableAutoFallback) {
+                listOf(
+                    CloudProvider.ZAI_GLM,
+                    CloudProvider.GEMINI,
+                    CloudProvider.OPENAI,
+                    CloudProvider.OPENROUTER
+                ).forEach { if (it !in this) add(it) }
             }
         }
         val list = mutableListOf<Pair<String, LlmClient>>()
         for (provider in orderedProviders) {
+            val key = cfg.apiKeyFor(provider)
+            if (key.isBlank()) continue
+            val isPrimary = provider == primaryProvider
+            val tier = if (isPrimary) ExecutionTier.CLOUD_FRONTIER else ExecutionTier.CLOUD_FALLBACK
             when (provider) {
                 CloudProvider.GEMINI -> {
-                    val geminiKey = cfg.geminiApiKey.trim()
-                    if (geminiKey.isNotBlank()) {
-                        val geminiModel = cfg.customModelsByProvider[CloudProvider.GEMINI]?.trim()
-                            ?.takeIf { it.isNotBlank() && !com.skydive.fold.core.config.looksLikeApiKey(it) }
-                            ?: "gemini-2.5-flash"
-                        list.add(
-                            "Gemini($geminiModel)" to GeminiClient(
-                                baseUrl = CloudProvider.GEMINI.defaultBaseUrl,
-                                apiKey = geminiKey,
-                                modelId = geminiModel,
-                                tier = ExecutionTier.CLOUD_FRONTIER,
-                                deepThinking = deepReasoning
-                            )
-                        )
+                    val configured = cfg.resolvedModelFor(CloudProvider.GEMINI)
+                    val geminiModel = if (deepReasoning && configured == CloudProvider.GEMINI.defaultModel) {
+                        "gemini-3.8-flash"
+                    } else {
+                        configured
                     }
+                    list.add(
+                        "Gemini($geminiModel)" to GeminiClient(
+                            baseUrl = cfg.baseUrlFor(CloudProvider.GEMINI),
+                            apiKey = key,
+                            modelId = geminiModel,
+                            tier = tier,
+                            deepThinking = deepReasoning
+                        )
+                    )
                 }
                 CloudProvider.ZAI_GLM -> {
-                    val glmKey = cfg.glmApiKey.trim()
-                    if (glmKey.isNotBlank()) {
-                        val glmModel = cfg.customModelsByProvider[CloudProvider.ZAI_GLM]?.trim()
-                            ?.takeIf { it.isNotBlank() && !com.skydive.fold.core.config.looksLikeApiKey(it) }
-                            ?: CloudProvider.ZAI_GLM.defaultModel
-                        list.add(
-                            "GLM($glmModel)" to OpenAiCompatibleClient(
-                                baseUrl = cfg.glmBaseUrl,
-                                apiKey = glmKey,
-                                modelId = glmModel,
-                                tier = ExecutionTier.CLOUD_FALLBACK,
-                                isLocal = false,
-                                reasoningEffort = if (deepReasoning) "high" else "low"
-                            )
+                    val glmModel = cfg.resolvedModelFor(CloudProvider.ZAI_GLM)
+                    list.add(
+                        "GLM($glmModel)" to OpenAiCompatibleClient(
+                            baseUrl = cfg.baseUrlFor(CloudProvider.ZAI_GLM),
+                            apiKey = key,
+                            modelId = glmModel,
+                            tier = tier,
+                            isLocal = false,
+                            reasoningEffort = if (deepReasoning) "high" else "low"
                         )
-                    }
+                    )
                 }
                 CloudProvider.OPENAI -> {
-                    val openAiKey = cfg.openAiApiKey.trim()
-                    if (openAiKey.isNotBlank()) {
-                        list.add(
-                            "OpenAI" to OpenAiCompatibleClient(
-                                baseUrl = CloudProvider.OPENAI.defaultBaseUrl,
-                                apiKey = openAiKey,
-                                modelId = CloudProvider.OPENAI.defaultModel,
-                                tier = ExecutionTier.CLOUD_FALLBACK,
-                                isLocal = false
-                            )
+                    val openAiModel = cfg.resolvedModelFor(CloudProvider.OPENAI)
+                    list.add(
+                        "OpenAI($openAiModel)" to OpenAiCompatibleClient(
+                            baseUrl = cfg.baseUrlFor(CloudProvider.OPENAI),
+                            apiKey = key,
+                            modelId = openAiModel,
+                            tier = tier,
+                            isLocal = false
                         )
-                    }
+                    )
                 }
                 CloudProvider.OPENROUTER -> {
-                    val orKey = cfg.openRouterApiKey.trim()
-                    if (orKey.isNotBlank()) {
-                        val orModel = cfg.customModelsByProvider[CloudProvider.OPENROUTER]?.trim()
-                            ?.takeIf { it.isNotBlank() && !com.skydive.fold.core.config.looksLikeApiKey(it) }
-                            ?: CloudProvider.OPENROUTER.defaultModel
-                        list.add(
-                            "OpenRouter($orModel)" to OpenAiCompatibleClient(
-                                baseUrl = CloudProvider.OPENROUTER.defaultBaseUrl,
-                                apiKey = orKey,
-                                modelId = orModel,
-                                tier = ExecutionTier.CLOUD_FALLBACK,
-                                isLocal = false
-                            )
+                    val orModel = cfg.resolvedModelFor(CloudProvider.OPENROUTER)
+                    list.add(
+                        "OpenRouter($orModel)" to OpenAiCompatibleClient(
+                            baseUrl = cfg.baseUrlFor(CloudProvider.OPENROUTER),
+                            apiKey = key,
+                            modelId = orModel,
+                            tier = tier,
+                            isLocal = false
                         )
-                    }
+                    )
                 }
             }
         }

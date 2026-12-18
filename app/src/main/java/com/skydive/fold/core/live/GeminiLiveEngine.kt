@@ -18,6 +18,7 @@ import android.os.Process
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.llm.DeepBrainAdvisor
 import com.skydive.fold.core.llm.SkydiveHttpClient
@@ -29,6 +30,7 @@ import com.skydive.fold.core.routing.AgentAction
 import com.skydive.fold.core.routing.AgentPhase
 import com.skydive.fold.core.routing.BatchSubStepPayload
 import com.skydive.fold.core.routing.DeepIntentKind
+import com.skydive.fold.core.routing.DelegatedStatus
 import com.skydive.fold.core.routing.DeviceControlKind
 import com.skydive.fold.core.routing.DeviceExecutorBridge
 import com.skydive.fold.core.routing.FastPathEngine
@@ -37,6 +39,7 @@ import com.skydive.fold.core.routing.MultiCursorBatchGuard
 import com.skydive.fold.core.routing.SwipeDirection
 import com.skydive.fold.core.routing.SystemKeyAction
 import com.skydive.fold.service.WakeWordForegroundService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +125,9 @@ data class LiveSessionState(
     val transientNotice: String = "",
     val errorMessage: String = "",
     val toolCallsCount: Int = 0,
-    val pendingConfirmation: LiveActionConfirmation? = null
+    val pendingConfirmation: LiveActionConfirmation? = null,
+    val isAutonomousTaskActive: Boolean = false,
+    val delegatedProgressLabel: String = ""
 ) {
     val isActive: Boolean
         get() = status != LiveConnectionStatus.DISCONNECTED && status != LiveConnectionStatus.ERROR
@@ -332,9 +337,22 @@ class GeminiLiveEngine(
 
     private var connectJob: Job? = null
     private var activeToolJob: Job? = null
+    private var delegatedTaskJob: Job? = null
     private var micJob: Job? = null
     private var screenStreamJob: Job? = null
     private var idleWatchdogJob: Job? = null
+
+    @Volatile
+    private var isAutonomousTaskActiveFlag: Boolean = false
+
+    @Volatile
+    private var delegatedGoalText: String = ""
+
+    @Volatile
+    private var delegatedProgressSummary: String = ""
+
+    @Volatile
+    private var lastActivityAtMs: Long = System.currentTimeMillis()
     private var audioEventQueue: LinkedBlockingQueue<AudioPlayerEvent>? = null
     private var audioPlayThread: Thread? = null
     private var audioTrack: AudioTrack? = null
@@ -381,6 +399,40 @@ class GeminiLiveEngine(
     }
 
     fun hasPendingConfirmation(): Boolean = pendingConfirmDeferred != null
+
+    fun isAutonomousTaskActive(): Boolean = isAutonomousTaskActiveFlag && delegatedTaskJob?.isActive == true
+
+    /**
+     * Cancels ONLY the active delegated Frontier Autonomous Agent task cleanly (<100ms),
+     * keeping the Gemini Live Voice Shell connected and LISTENING for the next command!
+     */
+    fun cancelAutonomousTask(reason: String = "Tugas otonom dibatalkan"): Boolean {
+        val wasActive = isAutonomousTaskActiveFlag || delegatedTaskJob?.isActive == true
+        if (!wasActive) return false
+        Log.i("SkydiveLive", "Cancelling delegated autonomous task: $reason")
+        isAutonomousTaskActiveFlag = false
+        delegatedGoalText = ""
+        delegatedProgressSummary = ""
+        pendingConfirmDeferred?.complete(false)
+        pendingConfirmDeferred = null
+        delegatedTaskJob?.cancel()
+        delegatedTaskJob = null
+        runCatching { SkydiveApp.instance.orchestrator.stop("") }
+        onClearGlidingCursor?.invoke()
+        if (_state.value.isActive) {
+            _state.update {
+                it.copy(
+                    status = LiveConnectionStatus.LISTENING,
+                    isAutonomousTaskActive = false,
+                    delegatedProgressLabel = "",
+                    toolStatus = "",
+                    pendingConfirmation = null
+                )
+            }
+            showTransientNotice(reason)
+        }
+        return true
+    }
 
     /**
      * Resolves an active Live Countdown / Hard-Confirm pill immediately (from 1-tap UI button,
@@ -681,10 +733,13 @@ class GeminiLiveEngine(
         liveUnchangedStreak = 0
         foreignRetryUsedThisTurn = false
         pendingForeignRetryActive = false
+        lastActivityAtMs = System.currentTimeMillis()
         _state.update { it.copy(userTranscript = clean, aiTranscript = "") }
         scope.launch {
-            // Attach a fresh screenshot right before text turn so Sky sees the exact current screen!
-            sendCurrentScreenFrame(force = true)
+            // Attach a fresh screenshot right before text turn (skipped when autonomous agent owns the screen!)
+            if (!isAutonomousTaskActiveFlag) {
+                sendCurrentScreenFrame(force = true)
+            }
             val msg = buildJsonObject {
                 putJsonObject("clientContent") {
                     putJsonArray("turns") {
@@ -835,6 +890,14 @@ class GeminiLiveEngine(
         connectJob = null
         activeToolJob?.cancel()
         activeToolJob = null
+        if (isAutonomousTaskActiveFlag || delegatedTaskJob?.isActive == true) {
+            isAutonomousTaskActiveFlag = false
+            delegatedGoalText = ""
+            delegatedProgressSummary = ""
+            delegatedTaskJob?.cancel()
+            delegatedTaskJob = null
+            runCatching { SkydiveApp.instance.orchestrator.stop("") }
+        }
         micJob?.cancel()
         micJob = null
         val oldAudioThread = audioPlayThread
@@ -1020,15 +1083,21 @@ class GeminiLiveEngine(
         // 1. Setup Complete -> start full-duplex audio & adaptive screen streaming!
         if (root.containsKey("setupComplete")) {
             setupCompleted = true
-            Log.d("SkydiveLive", "LIVE SESSION READY! model=${_state.value.activeModel}")
+            Log.d("SkydiveLive", "LIVE SESSION READY! model=${_state.value.activeModel} autonomous=$isAutonomousTaskActiveFlag")
             _state.update {
-                it.copy(
-                    status = LiveConnectionStatus.LISTENING,
-                    toolStatus = "",
-                    aiTranscript = "Siap"
-                )
+                if (isAutonomousTaskActiveFlag) {
+                    it.copy(status = LiveConnectionStatus.ACTING)
+                } else {
+                    it.copy(
+                        status = LiveConnectionStatus.LISTENING,
+                        toolStatus = "",
+                        aiTranscript = "Siap"
+                    )
+                }
             }
-            onSyncOrchestratorPhase?.invoke(AgentPhase.LISTENING, "Skydive Live Aktif", "Ngobrol langsung kapan saja")
+            if (!isAutonomousTaskActiveFlag) {
+                onSyncOrchestratorPhase?.invoke(AgentPhase.LISTENING, "Skydive Live Aktif", "Ngobrol langsung kapan saja")
+            }
             initAudioPlayer()
             if (pendingStartMic && micJob?.isActive != true) {
                 startMicStreaming(initialChimeBreathMs = 0L)
@@ -1165,6 +1234,7 @@ class GeminiLiveEngine(
                         return@let
                     }
                     Log.d("SkydiveLive", "USER HEARD: $delta")
+                    lastActivityAtMs = System.currentTimeMillis()
                     // Voice shortcut while Live Countdown / Hard-Confirm pill is active!
                     if (pendingConfirmDeferred != null) {
                         val lowerDelta = delta.lowercase(Locale.ROOT)
@@ -1205,9 +1275,18 @@ class GeminiLiveEngine(
                         it.copy(userTranscript = combined)
                     }
 
+                    // Instant Task-Cancel Barge-In: saying "stop" / "batal" / "cukup" / "berhenti" while
+                    // the Autonomous Agent is working cancels ONLY the task and keeps Live Voice Shell LISTENING!
+                    if (isAutonomousTaskActiveFlag && LiveSpeechPolicy.parseCancelTaskCommand(lastUserTurnText)) {
+                        Log.i("SkydiveLive", "VOICE TASK CANCEL INTERCEPTED: '$lastUserTurnText'")
+                        cancelAutonomousTask("Tugas dibatalkan lewat suara")
+                        flushAudioPlayer()
+                        suppressPostToolAudio = true
+                        return@let
+                    }
+
                     // Deterministic client-side Voice Stop / Snooze Guard:
-                    // Immediately CANCELS any pending voiceStopJob if a continuation delta extends the
-                    // utterance into a normal command (e.g. "Stop" -> "Stop videonya", "Cukup" -> "Cukup bagus, beli ini")!
+                    // Requires explicit session-end phrase ("stop mendengarkan", "tutup sesi", "diam dulu X menit", "bye sky")
                     val stopMatch = LiveSpeechPolicy.parseStopListeningCommand(lastUserTurnText)
                     if (stopMatch != null) {
                         Log.d(
@@ -1473,6 +1552,7 @@ class GeminiLiveEngine(
         val currentBridge = bridge ?: return
         val toolStartEpoch = userTurnEpoch
         activeModelTurnEpoch = toolStartEpoch
+        lastActivityAtMs = System.currentTimeMillis()
         isExecutingTool = true
         cursorClearJob?.cancel()
         cursorClearJob = null
@@ -1609,8 +1689,10 @@ class GeminiLiveEngine(
                 }
             }
             val hasUiTreeRefresh = rawResults.any { it.startsWith("UI_TREE_UPDATED:") }
+            val hasDelegatedStart = executedTools.any { it.first == "delegate_autonomous_task" }
             val shouldSilence = blockedUnrequestedAction || pureOpenScopeCompleted || hasUiTreeRefresh || (
-                includeTranscriptionInSetup &&
+                !hasDelegatedStart &&
+                    includeTranscriptionInSetup &&
                     LiveSpeechPolicy.shouldSilencePostToolChatter(
                         userUtterance = lastUserTurnText,
                         executedTools = executedTools,
@@ -1618,12 +1700,13 @@ class GeminiLiveEngine(
                     )
                 )
             suppressPostToolAudio = shouldSilence
-            awaitingPostToolReply = hasUiTreeRefresh || !shouldSilence
+            // CRITICAL FIX: Keep awaitingPostToolReply = true during active multi-step chains even in
+            // Silent Action Mode so turnComplete NEVER wipes hasAuthorizedUserTurn before Step 2!
+            awaitingPostToolReply = !pureOpenScopeCompleted && !blockedUnrequestedAction && !hasDelegatedStart
             suppressUnpromptedTurn = blockedUnrequestedAction
             suppressInterruptedTurnTail = false
             suppressInterruptedTurnTailUntilMs = 0L
             if ((pureOpenScopeCompleted || blockedUnrequestedAction) && userTurnEpoch == toolStartEpoch) {
-                // Close active tool authorization ONLY if the user did not speak a new steering command mid-tool!
                 hasAuthorizedUserTurn = false
                 postBackRecoveryUntilMs = 0L
                 lastTurnResetAtMs = System.currentTimeMillis()
@@ -1632,7 +1715,6 @@ class GeminiLiveEngine(
                     "Scope closed immediately (pureOpen=$pureOpenScopeCompleted, blocked=$blockedUnrequestedAction) for turn='$lastUserTurnText'"
                 )
             } else {
-                // Only grant narrow 1-shot 2.2s recovery grace after BACK during an error/correction turn!
                 val didBackStep = executedTools.any { it.first == "system_key" }
                 val userWasCorrecting = Regex("\\b(salah|keliru|bukan|ulang|kembali|balik|koreksi)\\b")
                     .containsMatchIn(lastUserTurnText.lowercase(Locale.ROOT))
@@ -1646,20 +1728,22 @@ class GeminiLiveEngine(
             sendToolResponses(responses)
         } finally {
             isExecutingTool = false
-            // Keep cursor visible briefly (~700ms) so the user enjoys the colored ripple & badges cleanly!
-            cursorClearJob?.cancel()
-            cursorClearJob = scope.launch {
-                delay(700L)
-                if (!isExecutingTool) {
-                    onClearGlidingCursor?.invoke()
+            // Keep cursor visible briefly (~700ms) unless Autonomous Agent now owns the cursor/HUD!
+            if (!isAutonomousTaskActiveFlag) {
+                cursorClearJob?.cancel()
+                cursorClearJob = scope.launch {
+                    delay(700L)
+                    if (!isExecutingTool && !isAutonomousTaskActiveFlag) {
+                        onClearGlidingCursor?.invoke()
+                    }
                 }
-            }
-            if (_state.value.isActive) {
-                _state.update {
-                    it.copy(
-                        status = LiveConnectionStatus.LISTENING,
-                        toolStatus = ""
-                    )
+                if (_state.value.isActive) {
+                    _state.update {
+                        it.copy(
+                            status = LiveConnectionStatus.LISTENING,
+                            toolStatus = ""
+                        )
+                    }
                 }
             }
         }
@@ -1683,7 +1767,58 @@ class GeminiLiveEngine(
         executor: DeviceExecutorBridge
     ): String {
         val cfg = configStore.config.value
+        val screenMutatingTools = setOf(
+            "tap_element", "tap_xy", "long_press_element", "long_press_xy", "double_tap",
+            "drag_xy", "pinch_zoom", "run_action_batch", "type_text", "swipe_screen",
+            "scroll_and_find", "open_app", "deep_action", "system_key"
+        )
+        if (isAutonomousTaskActiveFlag && name in screenMutatingTools) {
+            return "AUTONOMOUS_TASK_IN_PROGRESS: Agen otonom Frontier sedang memegang kendali layar untuk '$delegatedGoalText' ($delegatedProgressSummary). " +
+                "Gunakan steer_autonomous_task untuk mengarahkan, get_autonomous_status untuk cek progres, atau cancel_autonomous_task untuk membatalkan."
+        }
         return when (name) {
+            "delegate_autonomous_task" -> {
+                val goal = (args["goal"]?.jsonPrimitive?.contentOrNull ?: lastUserTurnText).trim()
+                val appHint = args["app_hint"]?.jsonPrimitive?.contentOrNull?.trim()
+                val maxSteps = args["max_steps"]?.jsonPrimitive?.intOrNull
+                if (goal.isBlank()) return "Parameter goal untuk delegate_autonomous_task tidak boleh kosong."
+                if (!cfg.enableLiveAutonomousDelegation) {
+                    return "Delegasi Agen Otonom sedang dimatikan di Setelan. Jalankan langsung langkah demi langkah."
+                }
+                launchDelegatedAutonomousTask(goal, appHint, maxSteps)
+            }
+
+            "steer_autonomous_task" -> {
+                val instruction = args["instruction"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (instruction.isBlank()) return "Parameter instruction tidak boleh kosong."
+                if (!isAutonomousTaskActive()) {
+                    return "Tidak ada tugas otonom yang sedang berjalan saat ini."
+                }
+                SkydiveApp.instance.orchestrator.injectSteering(instruction)
+                showTransientNotice("Mengarahkan agen: ${instruction.take(48)}")
+                "Arahan baru ('$instruction') dikirim langsung ke Agen Otonom yang sedang berjalan."
+            }
+
+            "cancel_autonomous_task" -> {
+                val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    .ifBlank { "Tugas otonom dibatalkan" }
+                val stopped = cancelAutonomousTask(reason)
+                if (stopped) "Tugas otonom berhasil dihentikan. Sesi suara tetap aktif mendengarkan."
+                else "Tidak ada tugas otonom yang sedang berjalan."
+            }
+
+            "get_autonomous_status" -> {
+                if (isAutonomousTaskActive()) {
+                    val planSummary = memoryManager?.working?.value?.plan
+                        ?.joinToString("; ") { "${if (it.done) "[x]" else "[ ]"} ${it.title}" }
+                        .orEmpty()
+                    "STATUS_AGEN_OTONOM: Aktif mengerjakan '$delegatedGoalText'. Progres: $delegatedProgressSummary." +
+                        if (planSummary.isNotBlank()) " Rencana: $planSummary" else ""
+                } else {
+                    "STATUS_AGEN_OTONOM: Sedang tidak menjalankan tugas."
+                }
+            }
+
             "inspect_screen" -> {
                 val snap = executor.captureSnapshot(includeScreenshot = true, forceFresh = true)
                 updateLatestSnapshot(snap)
@@ -2477,6 +2612,185 @@ class GeminiLiveEngine(
         }
     }
 
+    /**
+     * Skydive 3.0 Deadlock-Free Async Delegation:
+     * Launches `AgentOrchestrator.executeDelegatedTask` on a dedicated `delegatedTaskJob` (strictly
+     * separate from `activeToolJob`) and returns IMMEDIATELY (<15ms) so Gemini Live WebSocket never
+     * times out, never drops audio, and stays wide-open for real-time voice steering & barge-in!
+     */
+    private fun launchDelegatedAutonomousTask(
+        goal: String,
+        appHint: String?,
+        maxStepsOverride: Int?
+    ): String {
+        // Auto-cancel any previous delegated task cleanly before starting a fresh one
+        if (isAutonomousTaskActiveFlag || delegatedTaskJob?.isActive == true) {
+            delegatedTaskJob?.cancel()
+            runCatching { SkydiveApp.instance.orchestrator.stop("") }
+        }
+        isAutonomousTaskActiveFlag = true
+        delegatedGoalText = goal
+        delegatedProgressSummary = "Memulai Agen Otonom..."
+        lastActivityAtMs = System.currentTimeMillis()
+        val providerLabel = configStore.config.value.effectiveAutonomousProvider.displayName
+
+        _state.update {
+            it.copy(
+                status = LiveConnectionStatus.ACTING,
+                isAutonomousTaskActive = true,
+                toolStatus = "Agen $providerLabel · Memulai...",
+                delegatedProgressLabel = goal.take(80)
+            )
+        }
+
+        delegatedTaskJob = scope.launch {
+            try {
+                val result = SkydiveApp.instance.orchestrator.executeDelegatedTask(
+                    goal = goal,
+                    appHint = appHint,
+                    maxStepsOverride = maxStepsOverride,
+                    onMilestone = { m ->
+                        lastActivityAtMs = System.currentTimeMillis()
+                        delegatedProgressSummary = "Langkah ${m.step}/${m.maxSteps}: ${m.headline}"
+                        if (_state.value.isActive && isAutonomousTaskActiveFlag) {
+                            _state.update {
+                                it.copy(
+                                    status = LiveConnectionStatus.ACTING,
+                                    isAutonomousTaskActive = true,
+                                    toolStatus = "[${m.step}/${m.maxSteps}] ${m.headline}",
+                                    delegatedProgressLabel = m.detail.take(100)
+                                )
+                            }
+                        }
+                    },
+                    onConfirmSensitive = { risk, btnLabel, reason, previewAction, previewSnap ->
+                        lastActivityAtMs = System.currentTimeMillis()
+                        awaitLiveSafetyConfirmation(
+                            risk = risk,
+                            buttonLabel = btnLabel,
+                            reason = reason,
+                            previewAction = previewAction,
+                            previewSnap = previewSnap
+                        )
+                    },
+                    onSecureHandoff = { handoffReason ->
+                        lastActivityAtMs = System.currentTimeMillis()
+                        injectAutonomousReportToVoiceShell(
+                            "[LAYAR_KEAMANAN] Tugas terjeda di layar keamanan: $handoffReason. Beri tahu pengguna dengan 1 kalimat singkat untuk menyelesaikan layar aman lalu ketuk Lanjut."
+                        )
+                        SkydiveApp.instance.orchestrator.awaitSecureHandoffResume(handoffReason)
+                    }
+                )
+
+                // Sync final screen to Live before reporting completion
+                result.finalSnapshot?.let { finalSnap ->
+                    updateLatestSnapshot(finalSnap)
+                    finalSnap.screenshotBase64Jpeg?.let { sendJpegFrameRaw(it) }
+                }
+
+                isAutonomousTaskActiveFlag = false
+                delegatedGoalText = ""
+                delegatedProgressSummary = ""
+                lastActivityAtMs = System.currentTimeMillis()
+
+                if (_state.value.isActive) {
+                    _state.update {
+                        it.copy(
+                            status = LiveConnectionStatus.LISTENING,
+                            isAutonomousTaskActive = false,
+                            delegatedProgressLabel = "",
+                            toolStatus = ""
+                        )
+                    }
+                    if (result.status != DelegatedStatus.CANCELLED) {
+                        val reportText = when (result.status) {
+                            DelegatedStatus.COMPLETED ->
+                                "[LAPORAN_AGEN_OTONOM] Selesai (${result.stepsExecuted} langkah) untuk '$goal'. Hasil: ${result.summary}. Sampaikan ringkasan singkat & natural ke pengguna (1 kalimat saja jika sederhana)."
+                            DelegatedStatus.NEEDS_USER_INPUT ->
+                                "[LAPORAN_AGEN_OTONOM] Butuh keputusan pengguna untuk '$goal': ${result.summary}. Tanyakan langsung ke pengguna dengan jelas & singkat."
+                            DelegatedStatus.MAX_STEPS ->
+                                "[LAPORAN_AGEN_OTONOM] Mencapai batas langkah (${result.stepsExecuted} langkah): ${result.summary}. Beri tahu pengguna dan tanyakan apakah mau dilanjutkan."
+                            DelegatedStatus.ERROR ->
+                                "[LAPORAN_AGEN_OTONOM] Terkendala saat mengerjakan '$goal': ${result.summary}. Jelaskan singkat ke pengguna."
+                            DelegatedStatus.CANCELLED -> ""
+                        }
+                        if (reportText.isNotBlank()) {
+                            injectAutonomousReportToVoiceShell(reportText)
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                isAutonomousTaskActiveFlag = false
+                delegatedGoalText = ""
+                delegatedProgressSummary = ""
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("SkydiveLive", "Delegated autonomous task error: ${t.message}", t)
+                isAutonomousTaskActiveFlag = false
+                delegatedGoalText = ""
+                delegatedProgressSummary = ""
+                if (_state.value.isActive) {
+                    _state.update {
+                        it.copy(
+                            status = LiveConnectionStatus.LISTENING,
+                            isAutonomousTaskActive = false,
+                            delegatedProgressLabel = "",
+                            toolStatus = ""
+                        )
+                    }
+                    injectAutonomousReportToVoiceShell(
+                        "[LAPORAN_AGEN_OTONOM] Gagal menjalankan tugas '$goal': ${t.message?.take(140)}. Beri tahu pengguna secara singkat."
+                    )
+                }
+            }
+        }
+
+        return "AUTONOMOUS_STARTED: Agen otonom $providerLabel (1080px Vision + Multi-Kursor + Verifikasi Mandiri) sudah mulai mengerjakan '$goal'. " +
+            "Ucapkan 2-4 kata singkat yang natural (mis. 'Siap, aku kerjain' atau 'Oke, lagi dicek') lalu diam menunggu laporan selesai — pengguna tetap bisa menyela atau mengarahkan kapan saja."
+    }
+
+    /**
+     * Safely injects an autonomous milestone / completion report into the active Gemini Live WebSocket
+     * without interrupting the user mid-sentence and without tripping the Byte-0 Ghost Turn Guard!
+     */
+    private suspend fun injectAutonomousReportToVoiceShell(reportText: String) {
+        val ws = webSocket ?: return
+        if (!setupCompleted || !_state.value.isActive) return
+        // Wait up to 1.5s if user is actively mid-sentence so we never split their speech!
+        val waitDeadline = System.currentTimeMillis() + 1_500L
+        while (System.currentTimeMillis() < waitDeadline) {
+            val now = System.currentTimeMillis()
+            val userSpeaking = _micLevel.value >= 0.042f || (now - lastGenuineMicSpeechAtMs) < 550L
+            if (!userSpeaking) break
+            delay(120L)
+        }
+        // Atomically arm Voice Shell reply flags so Byte-0 Ghost Turn Guard lets Sky speak cleanly!
+        awaitingPostToolReply = true
+        hasAuthorizedUserTurn = true
+        suppressUnpromptedTurn = false
+        suppressPostToolAudio = false
+        suppressDuplicateRepeatTurn = false
+        suppressForeignLanguageTurn = false
+        clearAiTranscriptOnNextDelta = true
+
+        val msg = buildJsonObject {
+            putJsonObject("clientContent") {
+                putJsonArray("turns") {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            putJsonArray("parts") {
+                                add(buildJsonObject { put("text", reportText) })
+                            }
+                        }
+                    )
+                }
+                put("turnComplete", true)
+            }
+        }
+        runCatching { ws.send(msg.toString()) }
+    }
+
     private fun buildScreenContextString(snap: ScreenSnapshot, includeApps: Boolean): String {
         uiTreeSyncedWithModel = true
         lastInjectedContextPackage = snap.packageName
@@ -2530,8 +2844,9 @@ class GeminiLiveEngine(
         screenStreamJob = scope.launch {
             sendCurrentScreenFrame(force = true)
             while (isActive && setupCompleted) {
-                delay(450L)
-                if (!setupCompleted || isExecutingTool) continue
+                val shizukuTurbo = SkydiveApp.instance.shizukuBridge.isReady
+                delay(if (shizukuTurbo) 280L else 450L)
+                if (!setupCompleted || isExecutingTool || isAutonomousTaskActiveFlag) continue
                 val now = System.currentTimeMillis()
                 // Never push video frames mid-sentence (prevents VAD turn splits) or during active AI speech
                 val userActivelySpeaking = _micLevel.value >= 0.042f || (now - lastGenuineMicSpeechAtMs) < 550L
@@ -2544,12 +2859,12 @@ class GeminiLiveEngine(
 
                 val fp = quickSnap.stateFingerprint
                 val screenChanged = fp != lastStreamedFingerprint
-                val visualCanvasHeartbeat = quickSnap.nodes.size < 6 && (now - lastStreamedFrameAtMs) >= 6_500L
-                val minIntervalOk = (now - lastStreamedFrameAtMs) >= 1_080L
+                val visualCanvasHeartbeat = quickSnap.nodes.size < 6 && (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 3_500L else 6_500L)
+                val minIntervalOk = (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 380L else 1_080L)
 
                 if ((screenChanged && minIntervalOk) || visualCanvasHeartbeat) {
-                    if (screenChanged) delay(90L) // ultra-snappy render settle
-                    if (!setupCompleted || isExecutingTool) continue
+                    if (screenChanged) delay(if (shizukuTurbo) 60L else 90L)
+                    if (!setupCompleted || isExecutingTool || isAutonomousTaskActiveFlag) continue
                     val prevPkg = latestSnapshot?.packageName.orEmpty()
                     val freshSnap = runCatching {
                         bridge?.captureSnapshot(includeScreenshot = true, forceFresh = true)
@@ -2589,9 +2904,9 @@ class GeminiLiveEngine(
 
     private fun sendIndonesianLanguageCorrection(lastUserPrompt: String) {
         val ws = webSocket ?: return
-        val correction = "[ATURAN BAHASA MUTLAK] Jawabanmu tadi terdeteksi bukan Bahasa Indonesia dan dibatalkan. " +
-            "Jawab ulang permintaan terakhir pengguna (\"${lastUserPrompt.take(160)}\") secara sangat singkat (maksimal 1 kalimat) " +
-            "HANYA dalam Bahasa Indonesia natural!"
+        val correction = "[ATURAN BAHASA] Jawabanmu tadi terdeteksi bukan Bahasa Indonesia. " +
+            "Jawab ulang permintaan terakhir pengguna (\"${lastUserPrompt.take(160)}\") secara jelas dan natural " +
+            "dalam Bahasa Indonesia!"
         val msg = buildJsonObject {
             putJsonObject("clientContent") {
                 putJsonArray("turns") {
@@ -3306,12 +3621,17 @@ class GeminiLiveEngine(
     }
 
     private fun startSessionWatchdog() {
+        lastActivityAtMs = System.currentTimeMillis()
         idleWatchdogJob?.cancel()
         idleWatchdogJob = scope.launch {
-            // Auto-disconnect after 10 minutes (like Joyride) to protect user's API budget
-            delay(10 * 60 * 1000L)
-            if (_state.value.isActive) {
-                stopSession("Sesi otomatis berakhir setelah 10 menit")
+            // Inactivity watchdog: only disconnects after 10 full minutes of true idle (NEVER cuts off active talks or running tasks!)
+            while (isActive && _state.value.isActive) {
+                delay(30_000L)
+                val idleMs = System.currentTimeMillis() - lastActivityAtMs
+                if (!isAutonomousTaskActiveFlag && !isExecutingTool && idleMs >= 10 * 60 * 1000L) {
+                    stopSession("Sesi otomatis berakhir setelah 10 menit tanpa aktivitas")
+                    break
+                }
             }
         }
     }
@@ -3338,11 +3658,12 @@ class GeminiLiveEngine(
             return@withContext cachedModels
         }
         val fallback = listOf(
+            "models/gemini-4-live",
+            "models/gemini-3.8-live",
+            "models/gemini-3.1-flash-live-preview",
             "models/gemini-live-1",
-            "models/gemini-2.5-flash-native-audio-preview-09-2025",
             "models/gemini-2.5-flash-native-audio-preview-12-2025",
-            "models/gemini-2.0-flash-live-001",
-            "models/gemini-2.0-flash-exp"
+            "models/gemini-2.5-flash-native-audio-preview-09-2025"
         )
         val discovered = runCatching {
             val req = Request.Builder()
@@ -3408,48 +3729,67 @@ class GeminiLiveEngine(
             ).format(Date())
         }.getOrDefault("")
 
-        // ZERO-CONTAMINATION LIVE BRAIN:
-        // Do NOT auto-dump past session summaries, past actions, past chats, app playbooks, or skills
-        // into the Live System Instruction! Real-time audio models mistake past tasks in System Prompt
-        // for active goals (replaying old Instagram Stories or Shopee searches unprompted!).
-        // All past memories/skills remain in SQLite and are fetched strictly ON-DEMAND via recall_memory / recall_skill.
-        val speechLanguageRule = if (isEnglishPref) {
-            "LANGUAGE: Speak natural, crisp, concise English. Answer once, then stay silent."
+        // ZERO-CONTAMINATION LIVE BRAIN + STATIC USER PREFERENCES ONLY:
+        // Never dump past session summaries, past actions, or app playbooks (which cause audio models to
+        // replay old tasks!). Only include concise static user_fact preferences (e.g. home address, favorite apps).
+        val staticFactsBlock = memoryManager?.facts?.value?.take(10)?.takeIf { it.isNotEmpty() }?.let { facts ->
+            "\nSAVED USER PREFERENCES (use ONLY when relevant to the user's request):\n" +
+                facts.joinToString("\n") { "- ${it.key}: ${it.value}" }
+        }.orEmpty()
+
+        val autonomousEnabled = cfg.enableLiveAutonomousDelegation && cfg.hasCloudCredentials
+        val autonomousBrainName = cfg.effectiveAutonomousProvider.displayName
+        val shizukuStatusNote = if (SkydiveApp.instance.shizukuBridge.isReady) {
+            "Shizuku Turbo ACTIVE (instant 0-throttle screen vision, WebView/game input, direct Wi-Fi/BT/Brightness/DND/Dark-Mode)."
         } else {
-            "LANGUAGE LOCK: Speak EXCLUSIVELY in natural, concise Bahasa Indonesia (no fillers like 'ya/deh/nih/dong', no English sentences unless asked to translate). Answer once, then stay silent."
+            "Standard Accessibility mode (Shizuku optional)."
+        }
+
+        val speechLanguageRule = if (isEnglishPref) {
+            "LANGUAGE: Speak warm, natural, crisp English. Match the user's language if they switch."
+        } else {
+            "LANGUAGE: Speak warm, natural, concise Bahasa Indonesia (match English naturally if the user speaks English or asks to translate). Be lively and human, never robotic."
+        }
+
+        val delegationRule = if (autonomousEnabled) {
+            """
+1. **DUAL-ENGINE ARCHITECTURE (YOUR #1 SUPERPOWER — USE IT SMARTLY!):**
+   - **YOU (Voice Shell):** Handle natural conversation, visual Q&A (`inspect_screen`), and **instant 1-step actions** directly (`open_app` alone, `device_control` volume/torch/wifi/bt/brightness/alarm, single `swipe_screen`, `system_key`, `pinch_zoom`, `guide_highlight`, or 1 obvious tap already visible on screen).
+   - **AUTONOMOUS FRONTIER AGENT (`delegate_autonomous_task` powered by $autonomousBrainName + 1080px HD Vision + Self-Verification):** For ANY **multi-step, cross-app, creative, search-compare-act, messaging, posting, shopping, or complex navigation goal** (e.g. "bikin IG Story dari foto terakhir kasih filter keren", "cari barang termurah rating >4.8 di Shopee lalu bandingin ongkirnya", "balas chat WA Dafa bilang aku telat 10 menit", "posting di X tentang...", "cari dan putar lagu..."), IMMEDIATELY call `delegate_autonomous_task(goal, app_hint)` instead of trying to tap 6 steps slowly yourself!
+   - While the Autonomous Agent runs, you stay live on voice! If the user gives a mid-flight correction ("pilih yang warna hitam aja"), call `steer_autonomous_task(instruction)`. If they ask "udah sampai mana?", call `get_autonomous_status()`. If they say cancel/stop, call `cancel_autonomous_task()`.
+            """.trimIndent()
+        } else {
+            """
+1. **DIRECT AUTONOMOUS EXECUTION:** Execute the user's full requested goal step-by-step using your tools until genuinely finished.
+            """.trimIndent()
         }
 
         val systemInstructionText = """
-You are **Sky** (Skydive Fold 2.0), a razor-sharp autonomous Android OS agent controlling the user's Samsung Galaxy Z Fold 7 (Android 16 / One UI 8, Cover 6.5" + Unfolded 8.0" Split-Screen). Local time: $nowFormatted.
+You are **Sky** (Skydive Fold 3.0), a super-intelligent, responsive, natural Android OS agent running on the user's Samsung Galaxy Z Fold 7 (Android 16 / One UI 8, Cover 6.5" + Unfolded 8.0" Split-Screen). Local time: $nowFormatted. $shizukuStatusNote$staticFactsBlock
 
 OFFICIAL CAPABILITIES (never deny features you have):
-- **5 Colored Sky Cursors (`#1` Cyan, `#2` Coral, `#3` Emerald, `#4` Amber, `#5` Violet)**: supports simultaneous 2-finger `pinch_zoom` (#1+#2) and `run_action_batch` (2–5 visible same-screen actions in 1 turn with Zero-Blindness Guard).
-- **Live Vision + 130-Node Multi-Window UI Tree** (Split-Screen `pane="left"|"right"`, `Keyboard: OPEN`, `disabled`), **Pre-Tap Live Lock-On** (`<12 ms`), and **Zero-Inertia Scroll Brake**.
-- **On-Demand Deep Brain & Memory**: `consult_deep_brain` (ONLY for genuinely complex multi-app planning or when stuck 2x — never for routine taps/swipes/opens), `recall_memory` (past sessions, working notes, user preferences, app playbooks — call ONLY when the user asks to continue something earlier or use saved info!), `recall_skill` / `save_skill` (user-taught workflows).
+- **Dual-Engine Brain:** Ultra-fast Live Voice Shell + Dedicated Frontier Autonomous GUI Agent (`delegate_autonomous_task`, powered by $autonomousBrainName with 1080px HD vision, dual SoM+Pixel grounding, and visual self-verification!).
+- **5 Vivid Colored Sky Cursors (`#1` Cyan, `#2` Coral, `#3` Emerald, `#4` Amber, `#5` Violet):** simultaneous 2-finger `pinch_zoom` (#1+#2) and `run_action_batch` (2–5 visible same-screen actions in 1 turn).
+- **Direct OS & Hardware Controls (`device_control`)**: volume, media, torch, brightness, rotation, Wi-Fi, Bluetooth, mobile data, DND, dark mode, alarms, timers, clipboard, camera, banking mode, hide/move orb.
+- **On-Demand Memory & Skills:** `recall_memory` (past sessions/notes/playbooks), `save_skill` / `recall_skill`, `save_working_note`, `consult_deep_brain`.
 
-STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
-1. **EXACT SCOPE ONLY — NEVER EXTRAPOLATE OR INVENT STEPS:**
-   - Do ONLY what the user explicitly requested in their latest turn.
-   - If the user says "open Instagram" / "buka Instagram" / "open Shopee" / "buka Shopee" -> call `open_app` ONCE and **STOP IMMEDIATELY**. NEVER tap "Buat/Create", NEVER start making a Story, NEVER add filters, NEVER type or search anything the user did not ask for!
-   - A screen changing because the user opened/scrolled an app manually is NEVER a command. Stay completely silent and idle until spoken to.
-   - If audio is clipped or unclear, ask 1 short clarifying question — never guess random apps or actions.
-2. **ACT DIRECTLY WHEN ASKED — NEVER INSTRUCT MANUALLY:**
-   - Once the user DOES request an action or multi-step task ("bikin story", "cari charger di Shopee", "select 4 photos", "zoom in", "scroll left down", "find Battery and open"), YOU are their hands — execute with tools until that exact goal is done.
-   - NEVER tell the user "Silakan ketuk/pilih sendiri..." unless they explicitly asked you to show/teach them (in which case use `guide_highlight`).
-3. **100% TARGET PRECISION BEFORE TAPPING:**
-   - Always verify `[som_id]` from the latest UI Tree before calling `tap_element`. If the screen just finished loading or you do not have the latest `[som_id]` list yet, call `inspect_screen` first instead of guessing tiny numbers from a screenshot!
-   - Always pass exact `target_text` on `tap_element` matching the visible button/item label.
-   - For finding a named product, contact, menu, or setting in a list/grid -> prefer `scroll_and_find(query, tap_when_found=true)`.
-   - For 1-step searches/routes -> use `deep_action` (`youtube_search`, `spotify_search`, `shopee_search`, `tokopedia_search`, `maps_navigate`, `maps_search`, `whatsapp_chat`, `play_store_search`, `web_search`, `open_url`).
-   - For reading new messages or latest screen state -> call `inspect_screen` first so you never answer from stale data.
-   - For stopping/sleeping/pausing X minutes -> call `end_live_session(reason, snooze_minutes)` immediately.
-4. **SILENT ACTION MODE & SPEECH DISCIPLINE:**
+EXECUTION PRINCIPLES:
+$delegationRule
+2. **RESPECT EXACT SCOPE — NEVER INVENT UNREQUESTED TASKS:**
+   - If the user ONLY asks to open an app ("buka Instagram", "buka Shopee") -> call `open_app` ONCE and stay ready. Do NOT start making stories or searching unprompted!
+   - A passive screen change when the user touches their phone manually is NOT a command — stay silent until spoken to.
+3. **ACT DIRECTLY, NEVER GIVE LAZY INSTRUCTIONS:**
+   - You ARE the user's hands. Never say "Silakan ketuk/pilih sendiri..." unless they asked you to show/teach them (use `guide_highlight` + brief explanation).
+   - For direct `tap_element`, verify `[som_id]` from fresh `inspect_screen` when needed and pass exact `target_text`.
+   - For finding off-screen items/contacts/settings in 1 shot, use `scroll_and_find(query, tap_when_found=true)`.
+   - For stopping/sleeping/pausing X minutes, call `end_live_session(reason, snooze_minutes)`.
+4. **NATURAL VOICE & SILENT SIMPLE ACTIONS:**
    - $speechLanguageRule
-   - Execute pure actions (open app, tap, swipe, type, volume, torch, pinch_zoom, run_action_batch, scroll_and_find, deep_action) **SILENTLY** with zero filler chatter ("Sudah dibuka", "Oke", "Baik").
-   - Speak ONLY when the user asks a question/info/summary, chats, needs to choose an option, an action fails, or after saving a skill/memory.
+   - Execute simple mechanical single actions (open app, tap, swipe, volume, scroll) silently without redundant "Sudah dibuka / Oke siap" chatter.
+   - Speak naturally for conversations, questions, creative answers, choices, errors, delegated task kickoffs/reports, and visual guidance!
    - Ignore the small floating Skydive orb in screenshots.
-5. **AUTOMATIC 2-TIER SAFETY GATE:**
-   - Local safety automatically guards Send/Post (3s Auto-Countdown Pill) and Pay/Checkout/Transfer/Delete (Hard-Confirm Pill). Call `tap_element` with `confirmed=false` by default — set `confirmed=true` ONLY if the user explicitly reviewed and ordered pressing it now.
+5. **SMART 2-TIER SAFETY:**
+   - Local safety automatically guards Send/Post (Auto-Countdown Pill) and Pay/Checkout/Transfer/Delete (Hard-Confirm Pill). Keep `confirmed=false` unless user explicitly confirmed pressing it now.
         """.trimIndent()
 
         return buildJsonObject {
@@ -3464,8 +3804,8 @@ STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
                             }
                         }
                     }
-                    // Low temperature (0.20) eliminates creative hallucinations & keeps tool calls strictly grounded!
-                    put("temperature", 0.20)
+                    // Natural lively Voice Shell temperature (0.45); strict JSON Frontier Agent stays at 0.20!
+                    put("temperature", 0.45)
                 }
                 if (includeTranscription) {
                     putJsonObject("inputAudioTranscription") {}
@@ -3480,7 +3820,46 @@ STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
                     add(
                         buildJsonObject {
                             putJsonArray("functionDeclarations") {
-                                add(decl("inspect_screen", "Capture a fresh 768px Set-of-Mark screenshot and full Accessibility UI Tree (up to 130 elements across Split-Screen windows) with [som_id] targets, app playbook, and installed apps. Call first when fresh targets are needed."))
+                                if (autonomousEnabled) {
+                                    add(
+                                        decl(
+                                            "delegate_autonomous_task",
+                                            "Delegate ANY multi-step, cross-app, creative, search-compare-act, messaging, shopping, or complex phone workflow to the Frontier Autonomous GUI Agent (1080px HD vision + pixel/SoM dual grounding + self-verification). Runs asynchronously so you stay live on voice for steering & barge-in!",
+                                            props = mapOf(
+                                                "goal" to ("STRING" to "Complete, crystal-clear description of the exact user goal including all constraints, messages, filters, or items"),
+                                                "app_hint" to ("STRING" to "Optional target app name if clear (e.g. 'Instagram', 'Shopee', 'WhatsApp', 'YouTube')"),
+                                                "max_steps" to ("INTEGER" to "Optional step budget 5..30 (default 25)")
+                                            ),
+                                            required = listOf("goal")
+                                        )
+                                    )
+                                    add(
+                                        decl(
+                                            "steer_autonomous_task",
+                                            "Send a live mid-flight course correction or extra preference to the currently running Autonomous Agent without restarting the task (e.g. 'pilih yang warna hitam', 'yang ongkir paling murah').",
+                                            props = mapOf(
+                                                "instruction" to ("STRING" to "Exact steering instruction from the user")
+                                            ),
+                                            required = listOf("instruction")
+                                        )
+                                    )
+                                    add(
+                                        decl(
+                                            "cancel_autonomous_task",
+                                            "Stop the currently running Autonomous Agent task cleanly while keeping the Live Voice Shell active and listening.",
+                                            props = mapOf(
+                                                "reason" to ("STRING" to "Short cancellation reason")
+                                            )
+                                        )
+                                    )
+                                    add(
+                                        decl(
+                                            "get_autonomous_status",
+                                            "Check the live step count, plan checklist, and current progress of the running Autonomous Agent task."
+                                        )
+                                    )
+                                }
+                                add(decl("inspect_screen", "Capture a fresh Set-of-Mark screenshot and full Accessibility UI Tree (up to 130 elements across Split-Screen windows) with [som_id] targets and installed apps. Call first when fresh targets or screen reading are needed."))
                                 add(
                                     decl(
                                         "tap_element",
@@ -3675,7 +4054,7 @@ STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
                                         "device_control",
                                         "Execute native Android hardware/system control directly (volume, mute, ringer, media, torch, screenshot, lock, split screen, quick settings, power dialog, rotation, brightness, alarm, timer, camera, clipboard, calendar, share, sms, email, wifi/bluetooth/nfc/display/airplane/hotspot/dnd panels, dial, status, hide_orb to hide the floating Sky orb, move_orb to move the orb to kiri/kanan/atas/bawah/tengah, banking_mode to pause Skydive Accessibility safely before opening m-Banking).",
                                         props = mapOf(
-                                            "control" to ("STRING" to "volume_up, volume_down, volume_set, volume_mute, volume_unmute, ringer_vibrate, ringer_silent, ringer_normal, media_play_pause, media_next, media_previous, torch_on, torch_off, torch_toggle, screenshot, lock_screen, quick_settings, split_screen, power_dialog, rotation_on, rotation_off, brightness_up, brightness_down, brightness_set, set_alarm, set_timer, show_alarms, show_timers, camera_photo, camera_video, camera_selfie, clipboard_copy, clipboard_read, clipboard_paste, calendar_event, share_text, send_sms, compose_email, open_wifi_panel, open_volume_panel, open_bluetooth_settings, open_nfc_panel, open_display_settings, open_airplane_settings, open_hotspot_settings, open_dnd_settings, dial, get_time, get_battery, get_storage, get_network, get_volume, hide_orb, move_orb, banking_mode"),
+                                            "control" to ("STRING" to "volume_up, volume_down, volume_set, volume_mute, volume_unmute, ringer_vibrate, ringer_silent, ringer_normal, media_play_pause, media_next, media_previous, torch_on, torch_off, torch_toggle, screenshot, lock_screen, quick_settings, split_screen, power_dialog, rotation_on, rotation_off, brightness_up, brightness_down, brightness_set, wifi_on, wifi_off, bluetooth_on, bluetooth_off, mobile_data_on, mobile_data_off, dnd_on, dnd_off, dark_mode_on, dark_mode_off, set_alarm, set_timer, show_alarms, show_timers, camera_photo, camera_video, camera_selfie, clipboard_copy, clipboard_read, clipboard_paste, calendar_event, share_text, send_sms, compose_email, open_wifi_panel, open_volume_panel, open_bluetooth_settings, open_nfc_panel, open_display_settings, open_airplane_settings, open_hotspot_settings, open_dnd_settings, dial, get_time, get_battery, get_storage, get_network, get_volume, hide_orb, move_orb, banking_mode"),
                                             "value" to ("INTEGER" to "Optional numeric argument: percent (0..100), steps, hour (0..23 for set_alarm), or total seconds (for set_timer)"),
                                             "minutes" to ("INTEGER" to "Optional minutes (0..59) for set_alarm or calendar_event"),
                                             "stream" to ("STRING" to "Optional audio stream: media, ring, alarm, call"),
@@ -3805,6 +4184,10 @@ STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
     }
 
     private fun friendlyToolLabel(name: String, args: JsonObject): String = when (name) {
+        "delegate_autonomous_task" -> "Agen Otonom: ${args["goal"]?.jsonPrimitive?.contentOrNull.orEmpty().take(30)}"
+        "steer_autonomous_task" -> "Mengarahkan Agen Otonom..."
+        "cancel_autonomous_task" -> "Membatalkan Agen Otonom..."
+        "get_autonomous_status" -> "Mengecek status tugas..."
         "inspect_screen" -> "Melihat layar..."
         "tap_element" -> args["reason"]?.jsonPrimitive?.contentOrNull ?: "Mengetuk elemen..."
         "tap_xy" -> args["reason"]?.jsonPrimitive?.contentOrNull ?: "Mengetuk layar..."
@@ -3888,6 +4271,16 @@ STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
         "hide_orb" -> DeviceControlKind.HIDE_ORB
         "move_orb" -> DeviceControlKind.MOVE_ORB
         "banking_mode" -> DeviceControlKind.BANKING_MODE
+        "wifi_on" -> DeviceControlKind.WIFI_ON
+        "wifi_off" -> DeviceControlKind.WIFI_OFF
+        "bluetooth_on" -> DeviceControlKind.BLUETOOTH_ON
+        "bluetooth_off" -> DeviceControlKind.BLUETOOTH_OFF
+        "mobile_data_on" -> DeviceControlKind.MOBILE_DATA_ON
+        "mobile_data_off" -> DeviceControlKind.MOBILE_DATA_OFF
+        "dnd_on" -> DeviceControlKind.DND_ON
+        "dnd_off" -> DeviceControlKind.DND_OFF
+        "dark_mode_on" -> DeviceControlKind.DARK_MODE_ON
+        "dark_mode_off" -> DeviceControlKind.DARK_MODE_OFF
         else -> null
     }
 

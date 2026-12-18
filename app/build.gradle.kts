@@ -13,8 +13,8 @@ android {
         applicationId = "com.skydive.fold"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0-fold7"
+        versionCode = 2
+        versionName = "3.0.0-fold7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -54,6 +54,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     packaging {
@@ -88,6 +89,10 @@ dependencies {
 
     // Offline neural Keyword Spotting (Sherpa-ONNX v2.0.4: zero-AudioFocus continuous "Hey Sky"!)
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+
+    // Optional Shizuku privileged shell UserService (zero-root 0-throttle screencap, WebView/Game input & direct OS control)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

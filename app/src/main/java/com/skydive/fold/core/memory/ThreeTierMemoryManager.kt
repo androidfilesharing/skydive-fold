@@ -394,16 +394,26 @@ class ThreeTierMemoryManager(
         actionSummary: String,
         outcome: String,
         latencyMs: Long,
-        newFingerprint: String
+        newFingerprint: String,
+        beforeFingerprint: String = "",
+        thought: String = "",
+        packageName: String = "",
+        uiDiffNote: String = ""
     ) {
         val current = _working.value
         val nextIndex = current.totalStepsExecuted + 1
+        val refFp = beforeFingerprint.ifBlank { current.lastFingerprint }
+        val screenChanged = refFp.isBlank() || newFingerprint.isBlank() || newFingerprint != refFp
         val entry = StepSummary(
             stepIndex = nextIndex,
             tier = tier.badge,
-            actionSummary = actionSummary.take(100),
-            outcome = outcome.take(80),
-            latencyMs = latencyMs
+            actionSummary = actionSummary.take(120),
+            outcome = outcome.take(100),
+            latencyMs = latencyMs,
+            thought = thought.take(110),
+            packageName = packageName.substringAfterLast('.').take(28),
+            screenChanged = screenChanged,
+            uiDiffNote = uiDiffNote.take(80)
         )
 
         var updatedList = current.stepSummaries + entry
@@ -413,7 +423,8 @@ class ThreeTierMemoryManager(
         if (updatedList.size > MAX_RECENT_STEPS) {
             val evicted = updatedList.first()
             updatedList = updatedList.drop(1)
-            val appended = "$archive; #${evicted.stepIndex} ${evicted.actionSummary}->${evicted.outcome}"
+            val diffTag = if (evicted.screenChanged) "CHG" else "NOOP"
+            val appended = "$archive; #${evicted.stepIndex} ${evicted.actionSummary}->${evicted.outcome}[$diffTag]"
                 .trimStart(';', ' ')
             archive = if (appended.length > MAX_ARCHIVE_CHARS) {
                 "..." + appended.takeLast(MAX_ARCHIVE_CHARS - 3)
@@ -422,7 +433,7 @@ class ThreeTierMemoryManager(
             }
         }
 
-        val unchangedStreak = if (newFingerprint.isNotBlank() && newFingerprint == current.lastFingerprint) {
+        val unchangedStreak = if (!screenChanged && newFingerprint.isNotBlank()) {
             current.unchangedStateStreak + 1
         } else {
             0
@@ -662,28 +673,18 @@ class ThreeTierMemoryManager(
 
         val relevantSkills = findRelevantSkills(activePackage = activePackage, query = state.goal, limit = 4)
         if (relevantSkills.isNotEmpty()) {
-            sb.appendLine("### Relevant Learned Skills")
+            sb.appendLine("### Relevant Learned Skills (SOP Reference ONLY)")
             relevantSkills.forEach { sk -> sb.appendLine("- [${sk.name}]: ${sk.steps}") }
         }
 
-        // Cross-session persistent summaries (Option C)
-        val digests = _sessionSummaries.value.take(4)
-        if (digests.isNotEmpty()) {
-            sb.appendLine("### Previous Sessions Digest")
-            digests.forEachIndexed { i, d -> sb.appendLine("${i + 1}. ${d.summary}") }
+        // Active Notetaker Working Scratchpad (Mobile-Agent-v3 pattern: prices, names, plans collected during THIS task)
+        val liveNotes = buildLiveWorkingMemoryBlock()
+        if (liveNotes.isNotBlank()) {
+            sb.appendLine(liveNotes)
         }
 
-        // Tier 1: Persistent Multi-Turn Session Context + Current Goal + Checklist
-        val now = System.currentTimeMillis()
-        val recentChat = synchronized(conversationTurns) {
-            conversationTurns.filter { (now - it.timestampMs) <= SESSION_TTL_MS }
-        }
-        if (recentChat.isNotEmpty()) {
-            sb.appendLine("### Recent Conversation (Same Active Session)")
-            recentChat.forEach { t -> sb.appendLine("- ${t.role}: ${t.text}") }
-        }
-
-        sb.appendLine("### Current Goal")
+        // Primary Goal ALWAYS comes before passive historical references so the agent never replays old tasks!
+        sb.appendLine("### Current Goal (OBEY THIS GOAL EXCLUSIVELY)")
         sb.appendLine(state.goal)
 
         val steering = pendingSteeringNote
@@ -691,6 +692,22 @@ class ThreeTierMemoryManager(
             sb.appendLine("### LIVE USER STEERING OVERRIDE (OBEY IMMEDIATELY!)")
             sb.appendLine(steering)
             pendingSteeringNote = null
+        }
+
+        // Passive same-session follow-up context (supports follow-up commands like "tambahin stiker bintang")
+        val now = System.currentTimeMillis()
+        val recentChat = synchronized(conversationTurns) {
+            conversationTurns.filter { (now - it.timestampMs) <= SESSION_TTL_MS }.takeLast(6)
+        }
+        if (recentChat.isNotEmpty()) {
+            sb.appendLine("### Recent Conversation (Same Active Session)")
+            recentChat.forEach { t -> sb.appendLine("- ${t.role}: ${t.text}") }
+        }
+
+        val digests = _sessionSummaries.value.take(2)
+        if (digests.isNotEmpty()) {
+            sb.appendLine("### Previous Sessions Digest (Passive Reference ONLY — DO NOT replay)")
+            digests.forEachIndexed { i, d -> sb.appendLine("${i + 1}. ${d.summary}") }
         }
 
         if (state.plan.isNotEmpty()) {
@@ -701,22 +718,27 @@ class ThreeTierMemoryManager(
             }
         }
 
-        // Tier 2: Bounded Rolling Episodic History (NO historical screenshots!)
+        // Tier 2: Rich Episodic Execution Trace (DroidRun / Mobile-Agent-v3 pattern — NO historical screenshots!)
         if (state.rolledArchiveSummary.isNotBlank()) {
             sb.appendLine("### Earlier Steps (Compressed)")
             sb.appendLine(state.rolledArchiveSummary)
         }
         if (state.stepSummaries.isNotEmpty()) {
-            sb.appendLine("### Recent Steps")
+            sb.appendLine("### Recent Execution Trace")
             state.stepSummaries.forEach { s ->
-                sb.appendLine("- #${s.stepIndex} [${s.tier} ${s.latencyMs}ms] ${s.actionSummary} -> ${s.outcome}")
+                val changeTag = if (s.screenChanged) "SCREEN_CHANGED" else "NO_CHANGE"
+                val pkgPart = if (s.packageName.isNotBlank()) " @${s.packageName}" else ""
+                val diffPart = if (s.uiDiffNote.isNotBlank()) " (${s.uiDiffNote})" else ""
+                val thoughtPart = if (s.thought.isNotBlank()) " | why: ${s.thought}" else ""
+                sb.appendLine("- #${s.stepIndex} [${s.tier} ${s.latencyMs}ms$pkgPart] ${s.actionSummary} -> ${s.outcome} [$changeTag$diffPart]$thoughtPart")
             }
         }
 
         if (state.unchangedStateStreak >= 2) {
             sb.appendLine(
-                "### LOOP GUARD WARNING: Screen has not changed for ${state.unchangedStateStreak} " +
-                    "consecutive steps. Try a DIFFERENT strategy (scroll, back, coordinate tap, or ask user)."
+                "### LOOP GUARD WARNING: Screen has NOT changed for ${state.unchangedStateStreak} " +
+                    "consecutive steps! Do NOT repeat the same action. Switch strategy immediately " +
+                    "(use tap_xy pixel coords, press_key enter/back, scroll_and_find, long_press, or ask_user)."
             )
         }
 

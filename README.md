@@ -1,34 +1,36 @@
-# Skydive Fold 2.0 — Autonomous Android OS Agent
+# Skydive Fold 3.0 — Unified Autonomous Android OS Agent
 
-A **100% non-root**, real-time multimodal autonomous AI OS agent for Android (Kotlin + Jetpack Compose), engineered for the **Samsung Galaxy Z Fold 7** (Android 11–16 / One UI 8) and compatible with modern `arm64-v8a` Android phones.
+A **100% non-root**, Dual-Engine autonomous AI OS agent for Android (Kotlin + Jetpack Compose), engineered for the **Samsung Galaxy Z Fold 7** (Android 11–16 / One UI 8) and compatible with modern `arm64-v8a` Android phones.
 
-> **No root. No PC tether. No MediaProjection screen-cast popup.**
-> Powered by official Android `AccessibilityService` APIs, offline Sherpa-ONNX wake-word detection, Gemini Live full-duplex voice + vision, Dual-Brain reasoning, and an on-device SQLite Skill Library.
+> **Voice Shell + Frontier Autonomous GUI Agent + Optional Shizuku Turbo.**
+> Zero root. Zero PC tether. Zero MediaProjection screen-cast popup.
 
 ---
 
 ## Download & Try (APK)
 
-Download the pre-built Release APK from the **[Releases](https://github.com/dafaaifiando/skydive-fold/releases)** tab (`SkydiveFold-2.0.0-arm64-release.apk`).
+Download the pre-built Release APK from the **[Releases](https://github.com/dafaaifiando/skydive-fold/releases)** tab (`SkydiveFold-3.0.0-arm64-release.apk`).
 
 ---
 
-## What Makes Skydive Fold 2.0 Different
+## What's New in Skydive Fold 3.0
 
-Most mobile AI agent demos stop at slow, single-tap screenshot loops. **Skydive Fold 2.0** adds OS-level precision, speed, and safety features designed for everyday real-world use:
+Skydive Fold 3.0 solves the core limitation of native-audio mobile agents by **decoupling ultra-fast conversational voice from high-IQ multi-step GUI execution** — inspired by **AutoGLM**, **Mobile-Agent-v3**, **DroidRun**, and **UI-TARS**:
 
-- **5-Color Multi-Cursor Batch + True 2-Finger Multi-Touch (`pinch_zoom`)**  
-  Executes 2–5 coordinated on-screen actions in one turn using distinct numbered cursors (`#1 Cyan` → `#5 Violet`) with `<15 ms` Zero-Blindness inter-step checks, plus real simultaneous 2-finger pinch-to-zoom on Maps, Gallery, Camera, and Stories.
-- **Native Foldable Split-Screen Control (Galaxy Z Fold 7 8.0")**  
-  Reads up to 130 UI elements across **both** multi-window panes simultaneously and scrolls/interacts with `left` or `right` panes independently.
-- **Pre-Tap Live Lock-On (`<12 ms`) + Semantic Target Guard + Zero-Inertia Scroll Brake**  
-  Kills scroll fling inertia with a two-stage brake stroke and re-verifies the exact live coordinates milliseconds before finger contact — if a contact or product card shifts or scrolls off-screen, Sky re-locks or safely aborts instead of mis-tapping the wrong item.
-- **Offline Neural Wake Word (`"Hey Sky"`) + Full-Duplex Live Barge-In**  
-  Runs **Sherpa-ONNX** completely on-device without requesting `AudioFocus` (YouTube, TikTok, and Spotify keep playing uninterrupted), streams voice + change-driven 768px Set-of-Mark frames over Gemini Live WebSocket, supports instant mid-sentence barge-in, and stays quiet during routine actions (**Silent Action Mode**).
-- **Dual-Brain (System 1 + System 2) + Permanent Dynamic Skill Library**  
-  System 1 handles fast voice & UI execution (`<400 ms`), while System 2 (`consult_deep_brain` via Gemini Deep Thinking / GLM-5.4 / OpenRouter) kicks in only for complex multi-app reasoning — paired with a local SQLite Skill Library, 1-hour Working Scratchpad, and cross-session Auto-Summarizer.
-- **On-Device Privacy Shield + 2-Tier Smart Safety Gate**  
-  Automatically redacts passwords, OTPs, credit card numbers, and API keys *before* screenshots or text leave the phone. Outbound actions (`Send` / `Post`) show a 120Hz 3-second voice-cancellable Auto-Countdown Pill (`"Cancel"` anytime); financial/destructive actions (`Pay` / `Checkout` / `Delete`) require explicit confirmation. Includes 1-tap **m-Banking Mode** (cleanly disables Accessibility via `disableSelf()` while banking).
+- **Dual-Engine Architecture (Voice Shell ↔ Async Frontier GUI Agent)**  
+  - **Voice Shell (Gemini Live WebSocket):** Handles natural two-way voice conversation (`<400 ms`), visual Q&A, and instant 1-step commands (`open_app`, volume, scroll, torch, pinch-zoom).
+  - **Autonomous Frontier Agent (`delegate_autonomous_task`):** Multi-step, cross-app, creative, shopping, messaging, and complex workflows run asynchronously in a dedicated **Observe → Plan → Act → Reflector Self-Verify** loop powered by **Z.ai GLM-5.4** (Split-Brain auto-routing when configured!) or **Gemini 3.5/3.8 / OpenAI / OpenRouter / UI-TARS**.
+  - **Always-Live Voice Steering & Instant Barge-In:** While the Autonomous Agent works, Gemini Live stays connected — speak `"pilih warna hitam aja"` to steer mid-flight, `"udah sampai mana?"` for live status, or `"stop"` / `"batal"` (or Volume Down / 1-tap Orb) to cancel ONLY the task without closing your voice session!
+- **1080px HD Dual Grounding (SoM + Precision Pixel) + Perceptual Canvas Tracking**  
+  - Autonomous steps capture **1080px HD** frames with **2D SoM badge collision avoidance** (never hides small icons on Instagram Story/TikTok/WebView toolbars) and **0..1000 coordinate ruler ticks** on sparse canvases (`nodes < 8`).
+  - Supports pure pixel-grounded typing (`type_xy`), `press_key` (`enter`/`del`/`paste`/`select_all`), `scroll_and_find`, `wait_for_screen`, `ask_user`, and **64-bit perceptual dHash** change detection on custom canvases/filters/games.
+  - **Reflector Self-Verification + Auto System-2 Stuck Recovery:** Intercepts premature `"done"` exits if plan items remain unchecked, automatically consults `DeepBrainAdvisor` after 2 unchanged screens, and feeds clean unmarked HD frames to optional UI-TARS 1.5 fallback.
+- **Optional Shizuku Zero-Root Turbo Accelerator (`dev.rikka.shizuku:13.1.5`)**  
+  - Uses a clean `UserService` AIDL (`ParcelFileDescriptor` pipe for zero Binder `TransactionTooLargeException`, allowlisted `ProcessBuilder` args — zero `sh -c` injection!).
+  - Unlocks **0-throttle `screencap`** (tripling Live Vision refresh speed from `1080 ms` → `380 ms`), WebView/Game/PackageInstaller touch & Unicode `KEYCODE_PASTE` typing fallback, and **1-step direct OS toggles** (Wi-Fi, Bluetooth, Mobile Data, Brightness, Auto-Rotate, DND, Dark Mode).
+  - **100% optional & gracefully falls back to pure AccessibilityService** when Shizuku is absent or stopped — with strict **Banking Privacy Exclusion**.
+- **5-Color Multi-Cursor Batch + True 2-Finger Multi-Touch (`pinch_zoom`) + Z Fold 7 Split-Screen**  
+  - Coordinated 2–5 cursor batches (`#1 Cyan` → `#5 Violet`) with `<15 ms` Zero-Blindness checks, simultaneous 2-finger pinch-to-zoom, independent `left`/`right` Split-Screen scrolling, Pre-Tap Live Lock-On, Zero-Inertia Scroll Brake, offline **Sherpa-ONNX** wake word (`"Hey Sky"`), on-device **Privacy Shield**, 2-tier Smart Safety Gate, and 1-tap **m-Banking Safe Mode**.
 
 ---
 
@@ -38,46 +40,47 @@ Most mobile AI agent demos stop at slow, single-tap screenshot loops. **Skydive 
 Offline Wake Word (Sherpa-ONNX, 0 AudioFocus)
         │
         ▼
-┌──────────────────────────────────────────────────────────┐
-│  Layer 0: Local Fast-Path (<250ms, $0)                   │
-│  Volume, Torch, Camera, Deep Links, Calc, App Launch     │
-├──────────────────────────────────────────────────────────┤
-│  Live Multimodal Loop (Gemini Live WebSocket)            │
-│  • 16kHz PCM mic + Hardware AEC + Adaptive Barge-In      │
-│  • Change-driven 768px Set-of-Mark + 130-node UI Tree    │
-│  • Pre-Tap Live Lock-On + CTA Semantic Target Guard      │
-├──────────────────────────────────────────────────────────┤
-│  System 2 Escalation & 3-Tier Memory (SQLite WAL)        │
-│  • Deep Brain Advisor (Gemini / GLM-5.4 / OpenRouter)    │
-│  • Permanent User-Taught Skills + Auto-Summarizer        │
-└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│  VOICE SHELL: Gemini Live Bidi WebSocket (16kHz Mic + 24kHz Voice)   │
+│  • Instant 1-step tools (open_app, scroll, volume, pinch_zoom, Q&A)  │
+│  • Non-blocking async delegation: delegate / steer / status / cancel │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ (Live stays wide-open for barge-in!)
+                                ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│  FRONTIER AUTONOMOUS AGENT LOOP (Split-Brain: GLM-5.4 / Gemini 3.5+) │
+│  • 1080px HD Vision + 2D De-Overlapped SoM + 0..1000 Pixel Grounding │
+│  • Rich Episodic Trace + Reflector Pre-Done Audit + DeepBrain Rescue │
+│  • 5-Color Multi-Cursor + Pre-Tap Lock-On + 2-Tier Safety Gate       │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │
+        ┌───────────────────────┴───────────────────────┐
+        ▼                                               ▼
+┌─────────────────────────────┐         ┌──────────────────────────────┐
+│ Android AccessibilityService│◄───────►│ Optional Shizuku UserService │
+│ (100% First-Class Default)  │Fallback │ (0-Throttle Screencap, Input,│
+│ UI Tree, Gestures, Overlay  │         │  Direct Wi-Fi/BT/Brightness) │
+└─────────────────────────────┘         └──────────────────────────────┘
 ```
 
 ---
 
 ## Quick Setup (Android 11–16 / Samsung One UI 8)
 
-1. Install **`SkydiveFold-2.0.0-arm64-release.apk`** from [Releases](https://github.com/dafaaifiando/skydive-fold/releases).
-2. Open **Skydive Fold → Settings**, paste your **Google Gemini API Key** (free tier works for Gemini Live! Optional: add GLM-5.4 / OpenAI / OpenRouter keys for fallback/deep reasoning), and pick your speech language (**English (US)** or **Bahasa Indonesia**).
-3. On **Control**, enable:
-   - **Accessibility Service** (`Skydive Fold`) — unlocks background `takeScreenshot()` vision, touch gestures, and the floating Orb with zero screen-sharing notification icon.
-   - **Microphone** (and **Notifications** on Android 13–16).
+1. Install **`SkydiveFold-3.0.0-arm64-release.apk`** from [Releases](https://github.com/dafaaifiando/skydive-fold/releases).
+2. Open **Skydive Fold → Settings**:
+   - Paste your **Google Gemini API Key** (powers Gemini Live Voice Shell + `gemini-3.5-flash-lite` REST fallback).
+   - *(Recommended for Maximum IQ)* Also paste a **Z.ai GLM-5.4 API Key** (or OpenAI / OpenRouter key) — **Split-Brain Mode** automatically pairs Gemini Live Voice with GLM-5.4 Autonomous GUI Execution!
+   - *(Optional Performance Turbo)* If you use **Shizuku**, start Shizuku and tap **Izinkan Shizuku** in Settings for 0-throttle vision, WebView/game typing, and direct OS hardware toggles.
+3. On **Control**, enable **Accessibility Service** (`Skydive Fold`), **Microphone**, and **Notifications**.
    - *(Samsung One UI 8 note: if Accessibility shows "Restricted setting", tap **App Info → ⋮ (top-right) → Allow restricted settings**, then enable Accessibility.)*
-4. Tap the floating **Sky Orb** (or enable **Wake Word `"Hey Sky"`** in Settings) and start talking!
-
----
-
-## Safety & Hardware Controls
-
-- **Volume Down (Kill Switch):** Cancels an active confirmation pill or immediately stops an in-progress autonomous action.
-- **Voice Stop / Snooze:** Say `"Stop listening"`, `"Sleep"`, or `"Pause 5 minutes"`.
-- **1-Tap m-Banking Safe Mode:** Auto-hides Orb and cleanly pauses Accessibility for strict banking apps.
+4. Tap the floating **Sky Orb** (or enable offline Wake Word `"Hey Sky"`) and give any natural single-step or multi-step command!
 
 ---
 
 ## Build From Source
 
-Requirements: **JDK 21** + **Android SDK (API 36)** (Android Studio Ladybug/Meerkat+ or Gradle 8.14+).
+Requirements: **JDK 21** + **Android SDK (API 36)** (Gradle 8.14+).
 
 ```bash
 git clone https://github.com/dafaaifiando/skydive-fold.git
@@ -85,8 +88,6 @@ cd skydive-fold
 # Set ANDROID_HOME or create local.properties with sdk.dir=...
 gradle testDebugUnitTest assembleRelease
 ```
-
-The signed release APK will be generated at `app/build/outputs/apk/release/app-release.apk`.
 
 ---
 

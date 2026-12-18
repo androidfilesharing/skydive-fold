@@ -41,7 +41,14 @@ class OpenAiCompatibleClient(
 
     private val httpClient: OkHttpClient = SkydiveHttpClient.shared.newBuilder()
         .connectTimeout(if (isLocal) 4 else 12, TimeUnit.SECONDS)
-        .readTimeout(if (isLocal) 25 else 28, TimeUnit.SECONDS)
+        .readTimeout(
+            when {
+                isLocal -> 25L
+                reasoningEffort.equals("high", ignoreCase = true) || reasoningEffort.equals("max", ignoreCase = true) -> 35L
+                else -> 22L
+            },
+            TimeUnit.SECONDS
+        )
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
@@ -50,12 +57,18 @@ class OpenAiCompatibleClient(
         userPrompt: String,
         screenshotBase64Jpeg: String?
     ): LlmResponse = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trimEnd('/')
+        val isZaiFamily = cleanBase.contains("api.z.ai/api/")
+        val zaiKeyHash = if (isZaiFamily) apiKey.hashCode() else 0
+        val stickyZai = if (isZaiFamily) getStickyZaiBase(zaiKeyHash) else null
+
         val endpointsToTry = buildList {
-            add(baseUrl.trimEnd('/'))
-            // Auto-probe Z.ai Coding Plan <-> Standard PaaS if one returns 1113 Insufficient balance!
-            if (baseUrl.contains("api.z.ai/api/paas/v4")) {
+            if (stickyZai != null) add(stickyZai)
+            if (cleanBase !in this) add(cleanBase)
+            // Auto-probe Z.ai Coding Plan <-> Standard PaaS if one returns 1113/401/403/404!
+            if (cleanBase.contains("api.z.ai/api/paas/v4") && "https://api.z.ai/api/coding/paas/v4" !in this) {
                 add("https://api.z.ai/api/coding/paas/v4")
-            } else if (baseUrl.contains("api.z.ai/api/coding/paas/v4")) {
+            } else if (cleanBase.contains("api.z.ai/api/coding/paas/v4") && "https://api.z.ai/api/paas/v4" !in this) {
                 add("https://api.z.ai/api/paas/v4")
             }
         }
@@ -63,14 +76,34 @@ class OpenAiCompatibleClient(
         var lastErr: Exception? = null
         for ((idx, currentBase) in endpointsToTry.withIndex()) {
             try {
-                return@withContext callCompletionEndpoint(currentBase, systemPrompt, userPrompt, screenshotBase64Jpeg)
+                val res = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, screenshotBase64Jpeg)
+                if (isZaiFamily) rememberStickyZaiBase(zaiKeyHash, currentBase)
+                return@withContext res
             } catch (e: IOException) {
                 lastErr = e
-                val isBalanceMismatch = e.message?.contains("1113") == true
-                if (!isBalanceMismatch || idx == endpointsToTry.lastIndex) {
+                val msg = e.message.orEmpty()
+                // Graceful text-only retry if a custom/text-only model rejects image_url with HTTP 400
+                if (!screenshotBase64Jpeg.isNullOrBlank() &&
+                    msg.contains("API 400") &&
+                    (msg.contains("image", ignoreCase = true) ||
+                        msg.contains("vision", ignoreCase = true) ||
+                        msg.contains("multimodal", ignoreCase = true) ||
+                        msg.contains("content", ignoreCase = true))
+                ) {
+                    Log.w(TAG, "Model $modelId rejected image_url on $currentBase; retrying cleanly with rich UI Tree text")
+                    val textRes = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, null)
+                    if (isZaiFamily) rememberStickyZaiBase(zaiKeyHash, currentBase)
+                    return@withContext textRes
+                }
+                val isEndpointPlanMismatch = msg.contains("1113") ||
+                    msg.contains("API 401") ||
+                    msg.contains("API 403") ||
+                    msg.contains("API 404")
+                if (!isEndpointPlanMismatch || idx == endpointsToTry.lastIndex) {
                     throw e
                 }
-                Log.w(TAG, "Z.ai endpoint $currentBase returned 1113, retrying alternate Z.ai endpoint...")
+                if (isZaiFamily && currentBase == stickyZai) clearStickyZaiBase(zaiKeyHash)
+                Log.w(TAG, "Z.ai endpoint $currentBase returned plan/endpoint error, probing alternate Z.ai endpoint...")
             }
         }
         throw (lastErr ?: IOException("Gagal memanggil API"))
@@ -249,5 +282,19 @@ class OpenAiCompatibleClient(
 
     companion object {
         private const val TAG = "SkydiveOpenAI"
+        private val stickyZaiBaseByKeyHash = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, Long>>()
+
+        private fun getStickyZaiBase(keyHash: Int): String? {
+            val (url, ts) = stickyZaiBaseByKeyHash[keyHash] ?: return null
+            return if (System.currentTimeMillis() - ts < 1_800_000L) url else null
+        }
+
+        private fun rememberStickyZaiBase(keyHash: Int, url: String) {
+            stickyZaiBaseByKeyHash[keyHash] = url to System.currentTimeMillis()
+        }
+
+        private fun clearStickyZaiBase(keyHash: Int) {
+            stickyZaiBaseByKeyHash.remove(keyHash)
+        }
     }
 }

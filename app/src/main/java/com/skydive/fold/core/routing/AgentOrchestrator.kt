@@ -6,11 +6,13 @@ import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.config.AgentMode
 import com.skydive.fold.core.config.CloudProvider
 import com.skydive.fold.core.config.VisionAttachMode
+import com.skydive.fold.core.llm.DeepBrainAdvisor
 import com.skydive.fold.core.llm.GeminiClient
 import com.skydive.fold.core.llm.LlmClient
 import com.skydive.fold.core.llm.LlmResponse
 import com.skydive.fold.core.llm.OpenAiCompatibleClient
 import com.skydive.fold.core.llm.SystemPrompts
+import java.net.URLEncoder
 import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.TaskRecord
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
@@ -32,14 +34,51 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Bridge interface implemented by Android services (Accessibility + MediaProjection + Intents).
+ * Bridge interface implemented by Android services (Accessibility + Shizuku + Intents).
  */
 interface DeviceExecutorBridge {
-    suspend fun captureSnapshot(includeScreenshot: Boolean, forceFresh: Boolean = false): ScreenSnapshot
+    suspend fun captureSnapshot(
+        includeScreenshot: Boolean,
+        forceFresh: Boolean = false,
+        drawMarks: Boolean = true,
+        highRes: Boolean = false
+    ): ScreenSnapshot
     suspend fun executeAction(action: AgentAction, snapshot: ScreenSnapshot): String
     fun showTapIndicator(xNorm: Int, yNorm: Int)
     fun speakIfEnabled(text: String)
 }
+
+enum class DelegatedStatus {
+    COMPLETED,
+    NEEDS_USER_INPUT,
+    CANCELLED,
+    MAX_STEPS,
+    ERROR
+}
+
+data class DelegatedMilestone(
+    val phase: AgentPhase,
+    val step: Int,
+    val maxSteps: Int,
+    val headline: String,
+    val detail: String,
+    val needsVoiceNarration: Boolean = false
+)
+
+data class DelegatedTaskResult(
+    val status: DelegatedStatus,
+    val summary: String,
+    val stepsExecuted: Int,
+    val finalSnapshot: ScreenSnapshot? = null
+)
+
+private data class DelegatedRunConfig(
+    val appHint: String? = null,
+    val maxStepsOverride: Int? = null,
+    val onMilestone: (DelegatedMilestone) -> Unit,
+    val onConfirmSensitive: suspend (ActionRiskLevel, String, String, AgentAction, ScreenSnapshot) -> Boolean,
+    val onSecureHandoff: suspend (String) -> Boolean
+)
 
 /**
  * The 3-Tier Orchestrator:
@@ -97,6 +136,8 @@ class AgentOrchestrator(
         handoffResumeGate?.complete(true)
         handoffResumeGate = null
     }
+
+    suspend fun awaitSecureHandoffResume(reason: String): Boolean = pauseForSecureHandoff(reason)
 
     fun stop(reason: String = "Dihentikan") {
         confirmationGate?.complete(false)
@@ -255,13 +296,23 @@ class AgentOrchestrator(
             }
             is AgentAction.TypeText -> {
                 val target = action.somId?.let { id -> snapshot.nodes.firstOrNull { it.somId == id } }
-                    ?: snapshot.nodes.firstOrNull { it.isEditable }
+                    ?: if (action.xNorm == null && action.yNorm == null) snapshot.nodes.firstOrNull { it.isEditable } else null
                 if (target != null) {
                     _uiState.update {
                         it.copy(
                             visualAnnotation = VisualAnnotation(
                                 boundsNorm = target.boundsNorm,
                                 tapPointNorm = target.boundsNorm.centerX to target.boundsNorm.centerY,
+                                caption = action.label,
+                                isGuidance = false
+                            )
+                        )
+                    }
+                } else if (action.xNorm != null && action.yNorm != null) {
+                    _uiState.update {
+                        it.copy(
+                            visualAnnotation = VisualAnnotation(
+                                tapPointNorm = action.xNorm to action.yNorm,
                                 caption = action.label,
                                 isGuidance = false
                             )
@@ -385,7 +436,7 @@ class AgentOrchestrator(
         activeJob?.cancel()
         activeJob = scope.launch {
             try {
-                runTaskLoop(command, currentBridge)
+                runTaskLoop(command, currentBridge, delegated = null)
             } finally {
                 // Seamlessly resume hands-free listening as soon as execution completes
                 runCatching { com.skydive.fold.SkydiveApp.instance.voiceController.resumeIfHandsFreeActive() }
@@ -393,25 +444,75 @@ class AgentOrchestrator(
         }
     }
 
-    private suspend fun runTaskLoop(command: String, executor: DeviceExecutorBridge) {
+    /**
+     * Skydive 3.0 Unified Voice Shell <-> Frontier Autonomous Agent Bridge:
+     * Executes a full multi-step autonomous phone task while Gemini Live stays CONNECTED as the
+     * Voice Shell (never stops Live, never touches VoiceController/TTS, streams live milestones,
+     * routes sensitive confirmations to Live's 120Hz HUD + Voice confirm gate, and cancels cleanly
+     * on coroutine cancellation from voice barge-in / Volume Down / Orb tap!).
+     */
+    suspend fun executeDelegatedTask(
+        goal: String,
+        appHint: String? = null,
+        maxStepsOverride: Int? = null,
+        onMilestone: (DelegatedMilestone) -> Unit,
+        onConfirmSensitive: suspend (ActionRiskLevel, String, String, AgentAction, ScreenSnapshot) -> Boolean,
+        onSecureHandoff: suspend (String) -> Boolean
+    ): DelegatedTaskResult {
+        val currentBridge = bridge ?: return DelegatedTaskResult(
+            status = DelegatedStatus.ERROR,
+            summary = "Layanan Aksesibilitas belum aktif.",
+            stepsExecuted = 0
+        )
+        // Cancel any lingering Classic job without touching Gemini Live!
+        activeJob?.cancel()
+        activeJob = null
+        val delegatedCfg = DelegatedRunConfig(
+            appHint = appHint?.trim()?.takeIf { it.isNotBlank() },
+            maxStepsOverride = maxStepsOverride?.coerceIn(3, 35),
+            onMilestone = onMilestone,
+            onConfirmSensitive = onConfirmSensitive,
+            onSecureHandoff = onSecureHandoff
+        )
+        return runTaskLoop(goal.trim(), currentBridge, delegated = delegatedCfg)
+    }
+
+    private suspend fun runTaskLoop(
+        command: String,
+        executor: DeviceExecutorBridge,
+        delegated: DelegatedRunConfig? = null
+    ): DelegatedTaskResult {
         val cfg = configStore.config.value
         val mode = _uiState.value.mode
+        val effectiveMaxSteps = delegated?.maxStepsOverride ?: cfg.maxStepsPerTask
         val taskStart = System.currentTimeMillis()
         var taskCostUsd = 0.0
         var dominantTier = ExecutionTier.LOCAL_FAST
         var stepsExecuted = 0
+        var latestSnap: ScreenSnapshot? = null
 
-        runCatching { com.skydive.fold.SkydiveApp.instance.voiceController.pauseForAgentExecution() }
-        memory.startNewTask(command)
-        memory.recordConversationTurn("user", command)
+        if (delegated == null) {
+            runCatching { com.skydive.fold.SkydiveApp.instance.voiceController.pauseForAgentExecution() }
+        }
+        val enrichedGoal = if (!delegated?.appHint.isNullOrBlank() &&
+            !command.contains(delegated!!.appHint!!, ignoreCase = true)
+        ) {
+            "$command (aplikasi terkait: ${delegated.appHint})"
+        } else {
+            command
+        }
+        memory.startNewTask(enrichedGoal)
+        if (delegated == null) {
+            memory.recordConversationTurn("user", command)
+        }
         _uiState.update {
             it.copy(
                 phase = AgentPhase.THINKING,
-                currentGoal = command,
+                currentGoal = enrichedGoal,
                 statusHeadline = "Memahami perintah...",
                 detailMessage = command,
                 stepNumber = 0,
-                maxSteps = cfg.maxStepsPerTask,
+                maxSteps = effectiveMaxSteps,
                 plan = emptyList(),
                 visualAnnotation = null,
                 pendingConfirmation = null,
@@ -419,18 +520,24 @@ class AgentOrchestrator(
                 liveTranscript = ""
             )
         }
+        delegated?.onMilestone?.invoke(
+            DelegatedMilestone(AgentPhase.THINKING, 0, effectiveMaxSteps, "Merencanakan tugas...", command)
+        )
 
         try {
             // =========================================================================
-            // LAYER 0: Instant Local Fast-Path (Rp 0, <0.25s) — inspired by @redp314
+            // LAYER 0: Instant Local Fast-Path (Rp 0, <0.25s) — skipped when delegated complex task
             // =========================================================================
-            if (cfg.enableFastPath) {
+            if (delegated == null && cfg.enableFastPath) {
                 val fastStart = System.currentTimeMillis()
                 val fastSnapshot = executor.captureSnapshot(includeScreenshot = false)
+                latestSnap = fastSnapshot
                 val fastMatch = FastPathEngine.tryMatch(command, fastSnapshot.nodes, mode)
                 if (fastMatch != null) {
-                    val allowed = guardIfSensitive(fastMatch.action, cfg)
-                    if (!allowed) return
+                    val allowed = guardIfSensitive(fastMatch.action, fastSnapshot, cfg, delegated)
+                    if (!allowed) {
+                        return DelegatedTaskResult(DelegatedStatus.CANCELLED, "Dibatalkan oleh pengguna", 0, fastSnapshot)
+                    }
 
                     val rawOutcome = executeAndAnnotate(fastMatch.action, fastSnapshot, executor)
                     val continueAfter = fastMatch.shouldContinueToCloudAfter || rawOutcome.startsWith("CONTINUE_CLOUD:")
@@ -442,7 +549,9 @@ class AgentOrchestrator(
                         actionSummary = fastMatch.action.label,
                         outcome = cleanOutcome,
                         latencyMs = elapsed,
-                        newFingerprint = fastSnapshot.stateFingerprint
+                        newFingerprint = fastSnapshot.stateFingerprint,
+                        beforeFingerprint = "",
+                        packageName = fastSnapshot.packageName
                     )
                     if (!continueAfter) {
                         memory.recordCompletedTask(
@@ -457,8 +566,6 @@ class AgentOrchestrator(
                         )
                         val isGuide = fastMatch.action is AgentAction.GuideHighlight
                         if (!isGuide && _uiState.value.visualAnnotation != null) {
-                            // Let the gliding mascot finish its brief press ripple, then clear annotation
-                            // so VisualAnnotationCanvas does not stay pinned at 120Hz forever!
                             delay(380L)
                         }
                         val isInformativeOutcome = cleanOutcome.isNotBlank() &&
@@ -482,9 +589,8 @@ class AgentOrchestrator(
                             )
                         }
                         executor.speakIfEnabled(if (isInformativeOutcome) cleanOutcome else fastMatch.action.label)
-                        return
+                        return DelegatedTaskResult(DelegatedStatus.COMPLETED, displayDetail, 1, fastSnapshot)
                     } else {
-                        // Hybrid Layer 0 -> Layer 2 handoff (e.g., opened Quick Settings / Wi-Fi panel)
                         _uiState.update {
                             it.copy(
                                 activeTier = ExecutionTier.LOCAL_FAST,
@@ -493,17 +599,20 @@ class AgentOrchestrator(
                                 detailMessage = cleanOutcome.ifBlank { fastMatch.action.label }
                             )
                         }
-                        delay(650L)
+                        delay(520L)
                     }
                 }
             }
 
             // =========================================================================
-            // FAST-TRACK B: Pure Knowledge / General Q&A (ZERO screenshot waste!)
+            // FAST-TRACK B: Pure Knowledge / General Q&A (Classic mode only; Live handles Q&A directly!)
             // =========================================================================
-            if (isPureKnowledgeQuestion(command)) {
-                val cloudFastClient = buildCloudClient(cfg, cfg.cloudProvider, ExecutionTier.CLOUD_FRONTIER, forceLowEffort = true)
-                val fallbackFastClient = cfg.secondaryFallbackProvider?.let { fb ->
+            val primaryProvider = cfg.effectiveAutonomousProvider
+            val fallbackProvider = resolveAutonomousFallbackProvider(cfg, primaryProvider)
+
+            if (delegated == null && isPureKnowledgeQuestion(command)) {
+                val cloudFastClient = buildCloudClient(cfg, primaryProvider, ExecutionTier.CLOUD_FRONTIER, forceLowEffort = true)
+                val fallbackFastClient = fallbackProvider?.let { fb ->
                     buildCloudClient(cfg, fb, ExecutionTier.CLOUD_FALLBACK, forceLowEffort = true)
                 }
                 if (cloudFastClient != null || fallbackFastClient != null) {
@@ -545,25 +654,35 @@ class AgentOrchestrator(
                         )
                     }
                     executor.speakIfEnabled(answer)
-                    return
+                    return DelegatedTaskResult(DelegatedStatus.COMPLETED, answer, 1, null)
                 }
             }
 
             // =========================================================================
-            // LAYER 1 (Local NPU) & LAYER 2 (Cloud Frontier + Auto-Fallback) Multi-Step Loop
+            // LAYER 1 (Local NPU) & LAYER 2 (Split-Brain Frontier Cloud + Auto-Fallback) Multi-Step Loop
             // =========================================================================
-            val cloudClient = buildCloudClient(cfg, cfg.cloudProvider, ExecutionTier.CLOUD_FRONTIER, effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null)
+            val cloudClient = buildCloudClient(
+                cfg,
+                primaryProvider,
+                ExecutionTier.CLOUD_FRONTIER,
+                effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null
+            )
             val cloudHighClient = when {
-                cfg.cloudProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto" ->
+                primaryProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto" ->
                     buildCloudClient(cfg, CloudProvider.ZAI_GLM, ExecutionTier.CLOUD_FRONTIER, effortOverride = "high")
-                cfg.cloudProvider == CloudProvider.GEMINI ->
+                primaryProvider == CloudProvider.GEMINI ->
                     buildCloudClient(cfg, CloudProvider.GEMINI, ExecutionTier.CLOUD_FRONTIER, deepThinking = true)
                 else -> cloudClient
             }
-            val fallbackCloudClient = cfg.secondaryFallbackProvider?.let { fbProvider ->
-                buildCloudClient(cfg, fbProvider, ExecutionTier.CLOUD_FALLBACK, effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null)
+            val fallbackCloudClient = fallbackProvider?.let { fbProvider ->
+                buildCloudClient(
+                    cfg,
+                    fbProvider,
+                    ExecutionTier.CLOUD_FALLBACK,
+                    effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null
+                )
             }
-            val fallbackHighClient = when (val fb = cfg.secondaryFallbackProvider) {
+            val fallbackHighClient = when (fallbackProvider) {
                 CloudProvider.ZAI_GLM -> if (cfg.glmReasoningEffort == "auto") {
                     buildCloudClient(cfg, CloudProvider.ZAI_GLM, ExecutionTier.CLOUD_FALLBACK, effortOverride = "high")
                 } else fallbackCloudClient
@@ -583,22 +702,36 @@ class AgentOrchestrator(
             }
 
             if (localNpuClient == null && cloudClient == null && fallbackCloudClient == null) {
+                val errMsg = "Perintah kompleks butuh API Key (Gemini / Z.ai GLM-5.4 / OpenAI) atau Server NPU Lokal di tab Setelan."
                 _uiState.update {
                     it.copy(
                         phase = AgentPhase.ERROR,
                         statusHeadline = "API Key Cloud / NPU belum diatur",
-                        detailMessage = "Perintah kompleks butuh API Key (Gemini / Z.ai GLM-5.4 / OpenAI) atau Server NPU Lokal di tab Setelan."
+                        detailMessage = errMsg
                     )
                 }
-                return
+                return DelegatedTaskResult(DelegatedStatus.ERROR, errMsg, 0, null)
             }
 
             val systemPrompt = SystemPrompts.buildMainSystemPrompt(mode, cfg.speechLanguage)
             var prevNodeCount = 0
             var lastActionOpenedScreen = true
+            var lastStepFailedOrNoOp = false
+            var doneVerifyRetries = 0
+            var deepBrainRecoveryStep = -99
+            var lastActionSignature = ""
+            var identicalActionStreak = 0
+            var carriedSnapshot: ScreenSnapshot? = null
 
-            for (step in 1..cfg.maxStepsPerTask) {
+            for (step in 1..effectiveMaxSteps) {
                 stepsExecuted = step
+                // CRITICAL: Always clear our gliding Sky cursor BEFORE capturing the next screenshot
+                // so our own cursor/ripple NEVER contaminates visual perception!
+                if (_uiState.value.visualAnnotation != null) {
+                    clearVisualAnnotation()
+                    delay(45L)
+                }
+
                 _uiState.update {
                     it.copy(
                         phase = AgentPhase.THINKING,
@@ -606,32 +739,99 @@ class AgentOrchestrator(
                         statusHeadline = "Menganalisis layar (Langkah $step)..."
                     )
                 }
+                delegated?.onMilestone?.invoke(
+                    DelegatedMilestone(
+                        phase = AgentPhase.THINKING,
+                        step = step,
+                        maxSteps = effectiveMaxSteps,
+                        headline = "Menganalisis layar...",
+                        detail = "${primaryProvider.displayName} · Langkah $step/$effectiveMaxSteps"
+                    )
+                )
 
                 val needScreenshot = when (cfg.visionAttachMode) {
                     VisionAttachMode.ALWAYS -> true
                     VisionAttachMode.TEXT_ONLY -> false
-                    // True Smart Hybrid: attach JPEG on step 1, when stuck, after app/panel launch,
-                    // or on sparse canvas screens (<8 nodes); save tokens on crisp native sequential steps!
                     VisionAttachMode.SMART -> step == 1 ||
                         memory.working.value.unchangedStateStreak >= 1 ||
                         lastActionOpenedScreen ||
+                        lastStepFailedOrNoOp ||
                         prevNodeCount < 8
                 }
-                var snapshot = executor.captureSnapshot(includeScreenshot = needScreenshot, forceFresh = step > 1)
+                // Reuse freshly captured HD post-action snapshot when valid (saves 1 full A11y walk + screenshot!)
+                val snapshot = if (carriedSnapshot != null &&
+                    (!needScreenshot || !carriedSnapshot!!.screenshotBase64Jpeg.isNullOrBlank())
+                ) {
+                    val reused = carriedSnapshot!!
+                    carriedSnapshot = null
+                    reused
+                } else {
+                    carriedSnapshot = null
+                    executor.captureSnapshot(
+                        includeScreenshot = needScreenshot,
+                        forceFresh = step > 1,
+                        drawMarks = true,
+                        highRes = true
+                    )
+                }
+                latestSnap = snapshot
                 prevNodeCount = snapshot.nodes.size
 
                 // Detect FLAG_SECURE black screen immediately
                 if (snapshot.isFlagSecureDetected) {
-                    val resumed = pauseForSecureHandoff("Layar sensitif (FLAG_SECURE) terdeteksi. Selesaikan manual lalu ketuk Lanjut.")
-                    if (!resumed) return
+                    val handoffMsg = "Layar sensitif (FLAG_SECURE) terdeteksi. Selesaikan manual lalu ketuk Lanjut."
+                    val resumed = if (delegated != null) {
+                        delegated.onMilestone(
+                            DelegatedMilestone(AgentPhase.SECURE_HANDOFF, step, effectiveMaxSteps, "Layar sensitif (manual)", handoffMsg, needsVoiceNarration = true)
+                        )
+                        delegated.onSecureHandoff(handoffMsg)
+                    } else {
+                        pauseForSecureHandoff(handoffMsg)
+                    }
+                    if (!resumed) {
+                        return DelegatedTaskResult(DelegatedStatus.CANCELLED, "Dihentikan pada layar aman", stepsExecuted, snapshot)
+                    }
+                    carriedSnapshot = null
                     continue
                 }
 
+                // Auto System-2 Deep Brain Stuck Recovery (Mobile-Agent-v3 Reflector pattern!)
+                var deepBrainHint = ""
+                val isStuckNow = memory.working.value.unchangedStateStreak >= 2 || identicalActionStreak >= 2
+                if (isStuckNow && (step - deepBrainRecoveryStep) >= 3) {
+                    deepBrainRecoveryStep = step
+                    Log.w("SkydiveAgent", "Stuck detected at step $step (streak=${memory.working.value.unchangedStateStreak}, repeat=$identicalActionStreak) -> invoking System-2 DeepBrainAdvisor!")
+                    delegated?.onMilestone?.invoke(
+                        DelegatedMilestone(AgentPhase.THINKING, step, effectiveMaxSteps, "Otak Pemikir Dalam menganalisis...", "Mencari jalur alternatif")
+                    )
+                    val adviceRes = runSuspendCatching {
+                        DeepBrainAdvisor.consultDeepBrain(
+                            cfg = cfg,
+                            goalOrProblem = "Agen tersangkut saat mengerjakan: $enrichedGoal. Berikan langkah konkret berbeda untuk layar sekarang.",
+                            snapshot = snapshot,
+                            memoryManager = memory
+                        )
+                    }.getOrNull()
+                    if (adviceRes?.success == true && adviceRes.advice.isNotBlank()) {
+                        deepBrainHint = adviceRes.advice
+                    }
+                }
+
+                val shouldAttachApps = snapshot.installedAppsHint.isNotBlank() &&
+                    (step == 1 ||
+                        snapshot.packageName.contains("launcher") ||
+                        snapshot.packageName == "com.skydive.fold" ||
+                        isStuckNow ||
+                        step % 5 == 0)
+
                 val userPrompt = buildString {
                     appendLine(memory.buildMemoryContextPrompt(snapshot.packageName))
-                    if (snapshot.installedAppsHint.isNotBlank() &&
-                        (step == 1 || snapshot.packageName.contains("launcher") || snapshot.packageName == "com.skydive.fold")
-                    ) {
+                    if (deepBrainHint.isNotBlank()) {
+                        appendLine()
+                        appendLine("### SYSTEM-2 DEEP BRAIN RECOVERY ADVICE (FOLLOW THIS STRATEGY!)")
+                        appendLine(deepBrainHint)
+                    }
+                    if (shouldAttachApps) {
                         appendLine()
                         appendLine("### Installed Apps on This Phone")
                         appendLine(snapshot.installedAppsHint)
@@ -641,10 +841,12 @@ class AgentOrchestrator(
                     appendLine(UiTreePruner.formatCompactPrompt(snapshot))
                 }
 
-                // Choose tier: try Local NPU first if enabled & Cloud is disabled or streak == 0;
-                // escalate automatically to Cloud Frontier (with Auto-Fallback e.g. Gemini -> GLM-5.4)!
+                // Choose tier: UI-TARS (clean unmarked frame!) -> Local NPU -> Split-Brain Cloud Frontier -> Auto-Fallback
                 val llmResp: LlmResponse = selectAndCallModel(
                     cfg = cfg,
+                    executor = executor,
+                    primaryProvider = primaryProvider,
+                    fallbackProvider = fallbackProvider,
                     localClient = localNpuClient,
                     cloudClient = cloudClient,
                     cloudHighClient = cloudHighClient,
@@ -660,6 +862,21 @@ class AgentOrchestrator(
 
                 val payload = llmResp.payload
                 payload.plan?.takeIf { it.isNotEmpty() }?.let { memory.updatePlan(it) }
+                payload.working_note?.takeIf { it.isNotBlank() }?.let { note ->
+                    if (ThreeTierMemoryManager.isSafeMemoryWrite("task_note", note)) {
+                        memory.saveWorkingNote("Catatan Langkah $step", note.take(360))
+                    }
+                }
+                payload.save_skill?.takeIf { it.name.isNotBlank() && it.steps.isNotBlank() }?.let { sk ->
+                    if (ThreeTierMemoryManager.isSafeMemoryWrite(sk.name, sk.steps)) {
+                        memory.saveLearnedSkill(
+                            name = sk.name,
+                            appPackage = snapshot.packageName,
+                            triggerKeywords = sk.trigger_phrases,
+                            steps = sk.steps
+                        )
+                    }
+                }
                 payload.remember_fact?.let { rf ->
                     if (ThreeTierMemoryManager.isSafeMemoryWrite(rf.key, rf.value)) {
                         memory.saveUserFact(rf.key, rf.value)
@@ -675,7 +892,7 @@ class AgentOrchestrator(
                     }
                 }
 
-                val action = mapPayloadToAction(payload, snapshot)
+                val action = mapPayloadToAction(payload, snapshot, enrichedGoal)
                 val xyHint = if (payload.x != null && payload.y != null) " xy=(${payload.x},${payload.y})" else ""
                 Log.d(
                     "SkydiveAgent",
@@ -696,7 +913,78 @@ class AgentOrchestrator(
                 }
 
                 when (action) {
+                    is AgentAction.UnknownAction -> {
+                        // NEVER silently terminate on an unknown/hallucinated action name! Feed back error & recover!
+                        val errOutcome = "ERROR: Aksi '${action.rawAction}' tidak valid. Gunakan salah satu dari: tap, tap_xy, long_press, double_tap, drag_xy, pinch_zoom, action_batch, type, swipe, scroll_and_find, key, press_key, open_app, deep_action, device_control, wait, ask_user, handoff, done."
+                        Log.w("SkydiveAgent", "Step $step unknown action '${action.rawAction}' -> feeding back schema error")
+                        lastStepFailedOrNoOp = true
+                        memory.recordStep(
+                            tier = llmResp.tier,
+                            actionSummary = "Invalid(${action.rawAction})",
+                            outcome = errOutcome,
+                            latencyMs = llmResp.latencyMs,
+                            newFingerprint = snapshot.stateFingerprint,
+                            beforeFingerprint = snapshot.stateFingerprint,
+                            thought = payload.thought,
+                            packageName = snapshot.packageName
+                        )
+                        carriedSnapshot = snapshot
+                        continue
+                    }
+
+                    is AgentAction.AskUser -> {
+                        // Hand question cleanly back to Voice Shell (or UI in Classic mode)
+                        val totalMs = System.currentTimeMillis() - taskStart
+                        _uiState.update {
+                            it.copy(
+                                phase = AgentPhase.DONE,
+                                statusHeadline = "Perlu Pilihan Kamu",
+                                detailMessage = action.question,
+                                lastAnswer = action.question,
+                                visualAnnotation = null
+                            )
+                        }
+                        if (delegated == null) {
+                            memory.recordConversationTurn("assistant", action.question)
+                            executor.speakIfEnabled(action.question)
+                        }
+                        return DelegatedTaskResult(
+                            status = DelegatedStatus.NEEDS_USER_INPUT,
+                            summary = action.question,
+                            stepsExecuted = stepsExecuted,
+                            finalSnapshot = snapshot
+                        )
+                    }
+
                     is AgentAction.Done -> {
+                        // Pre-`done` Self-Verification Reflector Gate (prevents premature half-done exits!)
+                        val uncheckedSteps = memory.working.value.plan.filter { !it.done }
+                        val looksPremature = (uncheckedSteps.isNotEmpty() || lastStepFailedOrNoOp) &&
+                            step < effectiveMaxSteps - 1 &&
+                            doneVerifyRetries < 2
+                        if (looksPremature) {
+                            doneVerifyRetries++
+                            val reason = if (uncheckedSteps.isNotEmpty()) {
+                                "Masih ada rencana belum selesai: ${uncheckedSteps.joinToString(", ") { it.title }}"
+                            } else {
+                                "Langkah sebelumnya gagal atau tidak mengubah layar"
+                            }
+                            Log.w("SkydiveAgent", "Reflector intercepted premature done at step $step ($reason)")
+                            memory.recordStep(
+                                tier = llmResp.tier,
+                                actionSummary = "ReflectorCheck",
+                                outcome = "VERIFIKASI: $reason. Periksa layar sekarang — lanjutkan eksekusi jika tujuan '$enrichedGoal' belum benar-benar tuntas, atau konfirmasi done jika sudah beres.",
+                                latencyMs = llmResp.latencyMs,
+                                newFingerprint = snapshot.stateFingerprint,
+                                beforeFingerprint = "",
+                                thought = payload.thought,
+                                packageName = snapshot.packageName
+                            )
+                            lastStepFailedOrNoOp = false
+                            carriedSnapshot = snapshot
+                            continue
+                        }
+
                         val totalMs = System.currentTimeMillis() - taskStart
                         memory.recordCompletedTask(
                             TaskRecord(
@@ -717,14 +1005,31 @@ class AgentOrchestrator(
                                 visualAnnotation = null
                             )
                         }
-                        memory.recordConversationTurn("assistant", action.answer)
-                        executor.speakIfEnabled(action.answer)
-                        return
+                        if (delegated == null) {
+                            memory.recordConversationTurn("assistant", action.answer)
+                            executor.speakIfEnabled(action.answer)
+                        }
+                        return DelegatedTaskResult(
+                            status = DelegatedStatus.COMPLETED,
+                            summary = action.answer,
+                            stepsExecuted = stepsExecuted,
+                            finalSnapshot = snapshot
+                        )
                     }
 
                     is AgentAction.RequestSecureHandoff -> {
-                        val resumed = pauseForSecureHandoff(action.reason)
-                        if (!resumed) return
+                        val resumed = if (delegated != null) {
+                            delegated.onMilestone(
+                                DelegatedMilestone(AgentPhase.SECURE_HANDOFF, step, effectiveMaxSteps, "Layar keamanan", action.reason, needsVoiceNarration = true)
+                            )
+                            delegated.onSecureHandoff(action.reason)
+                        } else {
+                            pauseForSecureHandoff(action.reason)
+                        }
+                        if (!resumed) {
+                            return DelegatedTaskResult(DelegatedStatus.CANCELLED, "Dihentikan pada layar aman", stepsExecuted, snapshot)
+                        }
+                        carriedSnapshot = null
                         continue
                     }
 
@@ -748,13 +1053,31 @@ class AgentOrchestrator(
                                 detailMessage = action.instruction
                             )
                         }
-                        executor.speakIfEnabled(action.instruction)
-                        return
+                        if (delegated == null) {
+                            executor.speakIfEnabled(action.instruction)
+                        }
+                        return DelegatedTaskResult(
+                            status = DelegatedStatus.COMPLETED,
+                            summary = action.instruction,
+                            stepsExecuted = stepsExecuted,
+                            finalSnapshot = snapshot
+                        )
                     }
 
                     else -> {
-                        val allowed = guardIfSensitive(action, cfg)
-                        if (!allowed) return
+                        // Track repeated identical actions for faster stuck detection
+                        val actionSig = buildActionSignature(action, payload)
+                        if (actionSig == lastActionSignature && action !is AgentAction.Swipe) {
+                            identicalActionStreak++
+                        } else {
+                            identicalActionStreak = 0
+                            lastActionSignature = actionSig
+                        }
+
+                        val allowed = guardIfSensitive(action, snapshot, cfg, delegated)
+                        if (!allowed) {
+                            return DelegatedTaskResult(DelegatedStatus.CANCELLED, "Dibatalkan oleh pengguna", stepsExecuted, snapshot)
+                        }
                         val effectiveAction = if (action is AgentAction.ActionBatch && action.isSensitive) {
                             action.copy(preConfirmed = true)
                         } else {
@@ -767,6 +1090,15 @@ class AgentOrchestrator(
                                 statusHeadline = effectiveAction.label
                             )
                         }
+                        delegated?.onMilestone?.invoke(
+                            DelegatedMilestone(
+                                phase = AgentPhase.ACTING,
+                                step = step,
+                                maxSteps = effectiveMaxSteps,
+                                headline = effectiveAction.label,
+                                detail = payload.thought.ifBlank { effectiveAction.label }
+                            )
+                        )
 
                         val rawStepOutcome = executeAndAnnotate(effectiveAction, snapshot, executor)
                         val outcome = rawStepOutcome.removePrefix("CONTINUE_CLOUD:").trim()
@@ -774,42 +1106,54 @@ class AgentOrchestrator(
                             effectiveAction is AgentAction.LaunchDeepIntent ||
                             effectiveAction is AgentAction.DeviceControl ||
                             effectiveAction is AgentAction.SystemKey ||
-                            effectiveAction is AgentAction.ActionBatch
+                            effectiveAction is AgentAction.TapNode ||
+                            effectiveAction is AgentAction.TapNormalized ||
+                            effectiveAction is AgentAction.ActionBatch ||
+                            effectiveAction is AgentAction.ScrollAndFind
                         Log.d("SkydiveAgent", "Step $step executed -> $outcome")
-                        // OpenApp already waits smartly via waitForAppInForeground(); shorter settle here!
-                        delay(
-                            when (effectiveAction) {
-                                is AgentAction.OpenApp -> 250L
-                                is AgentAction.PinchZoom -> 380L
-                                is AgentAction.ActionBatch -> 450L
-                                is AgentAction.TypeText -> if (effectiveAction.submit) 1250L else 550L
-                                is AgentAction.DeviceControl -> when (effectiveAction.kind) {
-                                    DeviceControlKind.OPEN_WIFI_PANEL,
-                                    DeviceControlKind.OPEN_VOLUME_PANEL,
-                                    DeviceControlKind.OPEN_NFC_PANEL,
-                                    DeviceControlKind.OPEN_BLUETOOTH_SETTINGS,
-                                    DeviceControlKind.QUICK_SETTINGS,
-                                    DeviceControlKind.BRIGHTNESS_UP,
-                                    DeviceControlKind.BRIGHTNESS_DOWN,
-                                    DeviceControlKind.BRIGHTNESS_SET -> 650L
-                                    else -> 300L
-                                }
-                                else -> 750L
-                            }
-                        )
 
-                        val afterSnapshot = executor.captureSnapshot(includeScreenshot = false)
-                        val stepFingerprint = if (action is AgentAction.DeviceControl) {
-                            "${afterSnapshot.stateFingerprint}|ctrl:$step:$outcome"
+                        // Clear cursor animation after brief press ripple BEFORE post-action snapshot!
+                        if (_uiState.value.visualAnnotation != null) {
+                            delay(160L)
+                            clearVisualAnnotation()
+                        }
+
+                        // Adaptive UI Settle Wait (exits fast ~220-450ms instead of blind 750/1250ms sleep!)
+                        val afterSnapshot = waitUntilUiSettlesAndCapture(
+                            executor = executor,
+                            beforeSnap = snapshot,
+                            action = effectiveAction,
+                            includeScreenshot = cfg.visionAttachMode != VisionAttachMode.TEXT_ONLY,
+                            highRes = true
+                        )
+                        latestSnap = afterSnapshot
+                        carriedSnapshot = afterSnapshot
+
+                        val isCanvasVisualAction = effectiveAction is AgentAction.PinchZoom ||
+                            effectiveAction is AgentAction.DragNormalized ||
+                            effectiveAction is AgentAction.DeviceControl
+                        val stepFingerprint = if (isCanvasVisualAction && afterSnapshot.stateFingerprint == snapshot.stateFingerprint) {
+                            "${afterSnapshot.stateFingerprint}|vis:$step:$outcome"
                         } else {
                             afterSnapshot.stateFingerprint
                         }
+                        val uiDiffNote = buildUiDiffNote(snapshot, afterSnapshot)
+                        lastStepFailedOrNoOp = outcome.startsWith("Gagal", ignoreCase = true) ||
+                            outcome.startsWith("TARGET_MOVED_OFFSCREEN") ||
+                            outcome.contains("tidak ditemukan", ignoreCase = true) ||
+                            (!isCanvasVisualAction && stepFingerprint == snapshot.stateFingerprint)
+
+                        val richActionSummary = buildRichActionSummary(effectiveAction, payload)
                         memory.recordStep(
                             tier = llmResp.tier,
-                            actionSummary = action.label,
+                            actionSummary = richActionSummary,
                             outcome = outcome,
                             latencyMs = llmResp.latencyMs,
-                            newFingerprint = stepFingerprint
+                            newFingerprint = stepFingerprint,
+                            beforeFingerprint = snapshot.stateFingerprint,
+                            thought = payload.thought,
+                            packageName = snapshot.packageName,
+                            uiDiffNote = uiDiffNote
                         )
                     }
                 }
@@ -817,6 +1161,7 @@ class AgentOrchestrator(
 
             // Reached max steps cleanly
             val totalMs = System.currentTimeMillis() - taskStart
+            val maxMsg = "Mencapai batas $effectiveMaxSteps langkah. Beri instruksi lanjutan jika masih perlu diteruskan."
             memory.recordCompletedTask(
                 TaskRecord(
                     goal = command,
@@ -830,26 +1175,28 @@ class AgentOrchestrator(
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.DONE,
-                    statusHeadline = "Mencapai batas ${cfg.maxStepsPerTask} langkah",
-                    detailMessage = "Ketuk Lanjutkan atau beri instruksi tambahan jika masih perlu diteruskan.",
+                    statusHeadline = "Mencapai batas $effectiveMaxSteps langkah",
+                    detailMessage = maxMsg,
                     visualAnnotation = null
                 )
             }
+            return DelegatedTaskResult(DelegatedStatus.MAX_STEPS, maxMsg, stepsExecuted, latestSnap)
         } catch (ce: CancellationException) {
             _uiState.update { it.copy(visualAnnotation = null) }
             throw ce
         } catch (e: Exception) {
             Log.e("SkydiveAgent", "Task loop failed: ${e.message}", e)
+            val errDetail = e.message?.take(180) ?: "Gagal memproses perintah."
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.ERROR,
                     statusHeadline = "Terjadi kendala",
-                    detailMessage = e.message?.take(180) ?: "Gagal memproses perintah.",
+                    detailMessage = errDetail,
                     visualAnnotation = null
                 )
             }
+            return DelegatedTaskResult(DelegatedStatus.ERROR, errDetail, stepsExecuted, latestSnap)
         } finally {
-            // Never leave non-Guidance visualAnnotation dangling after a task ends
             _uiState.update { cur ->
                 if (cur.phase != AgentPhase.GUIDING && cur.visualAnnotation != null) {
                     cur.copy(visualAnnotation = null)
@@ -858,6 +1205,104 @@ class AgentOrchestrator(
                 }
             }
         }
+    }
+
+    private suspend fun waitUntilUiSettlesAndCapture(
+        executor: DeviceExecutorBridge,
+        beforeSnap: ScreenSnapshot,
+        action: AgentAction,
+        includeScreenshot: Boolean,
+        highRes: Boolean
+    ): ScreenSnapshot {
+        val (minWait, maxWait) = when (action) {
+            is AgentAction.OpenApp -> 200L to 420L
+            is AgentAction.LaunchDeepIntent -> 450L to 1200L
+            is AgentAction.TypeText -> if (action.submit) 520L to 1350L else 240L to 520L
+            is AgentAction.ScrollAndFind -> 220L to 460L
+            is AgentAction.PinchZoom -> 260L to 420L
+            is AgentAction.ActionBatch -> 300L to 550L
+            is AgentAction.Wait -> 60L to 120L
+            is AgentAction.DeviceControl -> 220L to 520L
+            else -> 220L to 680L
+        }
+        delay(minWait)
+        val deadline = System.currentTimeMillis() + (maxWait - minWait).coerceAtLeast(80L)
+        var lastFp = beforeSnap.stateFingerprint
+        var settledCount = 0
+        while (System.currentTimeMillis() < deadline) {
+            val probe = executor.captureSnapshot(includeScreenshot = false, forceFresh = true)
+            val fp = probe.stateFingerprint
+            if (fp != beforeSnap.stateFingerprint) {
+                if (fp == lastFp) {
+                    settledCount++
+                    if (settledCount >= 1) break
+                } else {
+                    settledCount = 0
+                }
+            }
+            lastFp = fp
+            delay(110L)
+        }
+        return executor.captureSnapshot(
+            includeScreenshot = includeScreenshot,
+            forceFresh = true,
+            drawMarks = true,
+            highRes = highRes
+        )
+    }
+
+    private fun buildUiDiffNote(before: ScreenSnapshot, after: ScreenSnapshot): String {
+        val parts = mutableListOf<String>()
+        if (before.packageName != after.packageName) {
+            parts.add("app:${before.packageName.substringAfterLast('.')}->${after.packageName.substringAfterLast('.')}")
+        }
+        if (before.isKeyboardOpen != after.isKeyboardOpen) {
+            parts.add(if (after.isKeyboardOpen) "kb:OPEN" else "kb:CLOSED")
+        }
+        val delta = after.nodes.size - before.nodes.size
+        if (delta != 0) {
+            parts.add("nodes:${if (delta > 0) "+$delta" else "$delta"}")
+        }
+        return parts.joinToString(", ")
+    }
+
+    private fun buildRichActionSummary(action: AgentAction, payload: LlmActionPayload): String {
+        return when (action) {
+            is AgentAction.TapNode -> "${action.label} [#${action.somId}]"
+            is AgentAction.TapNormalized -> "tap_xy(${action.xNorm},${action.yNorm}) ${action.label}"
+            is AgentAction.LongPressNode -> "${action.label} [#${action.somId}]"
+            is AgentAction.LongPressNormalized -> "long_press_xy(${action.xNorm},${action.yNorm})"
+            is AgentAction.DragNormalized -> "drag(${action.startXNorm},${action.startYNorm}->${action.endXNorm},${action.endYNorm})"
+            is AgentAction.TypeText -> {
+                val loc = action.somId?.let { "#$it" } ?: if (action.xNorm != null) "(${action.xNorm},${action.yNorm})" else "focused"
+                "${action.label} @$loc"
+            }
+            else -> action.label.ifBlank { payload.action }
+        }
+    }
+
+    private fun buildActionSignature(action: AgentAction, payload: LlmActionPayload): String {
+        return when (action) {
+            is AgentAction.TapNode -> "tap:${action.somId}"
+            is AgentAction.TapNormalized -> "tapxy:${action.xNorm / 20}:${action.yNorm / 20}"
+            is AgentAction.TypeText -> "type:${action.somId}:${action.text.take(24)}"
+            is AgentAction.OpenApp -> "open:${action.packageName}"
+            else -> "${payload.action}:${payload.som_id}:${payload.x}:${payload.y}:${payload.query}"
+        }
+    }
+
+    private fun resolveAutonomousFallbackProvider(
+        cfg: AgentConfig,
+        primaryProvider: CloudProvider
+    ): CloudProvider? {
+        if (!cfg.enableAutoFallback) return null
+        val order = when (primaryProvider) {
+            CloudProvider.ZAI_GLM -> listOf(CloudProvider.GEMINI, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
+            CloudProvider.GEMINI -> listOf(CloudProvider.ZAI_GLM, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
+            CloudProvider.OPENAI -> listOf(CloudProvider.ZAI_GLM, CloudProvider.GEMINI, CloudProvider.OPENROUTER)
+            CloudProvider.OPENROUTER -> listOf(CloudProvider.ZAI_GLM, CloudProvider.GEMINI, CloudProvider.OPENAI)
+        }
+        return order.firstOrNull { cfg.apiKeyFor(it).isNotBlank() }
     }
 
     private suspend inline fun <T> runSuspendCatching(block: suspend () -> T): Result<T> {
@@ -872,6 +1317,9 @@ class AgentOrchestrator(
 
     private suspend fun selectAndCallModel(
         cfg: AgentConfig,
+        executor: DeviceExecutorBridge,
+        primaryProvider: CloudProvider,
+        fallbackProvider: CloudProvider?,
         localClient: OpenAiCompatibleClient?,
         cloudClient: LlmClient?,
         cloudHighClient: LlmClient?,
@@ -883,27 +1331,46 @@ class AgentOrchestrator(
     ): LlmResponse {
         val stuck = memory.working.value.unchangedStateStreak >= 2
 
-        // Optional UI-TARS 1.5 visual specialist fallback when canvas is empty or stuck
+        // Optional UI-TARS 1.5 visual specialist fallback: captures CLEAN UNMARKED HD frame (no cyan badges!)
+        // and passes full execution trace so UI-TARS knows the exact sub-step & previous failures!
         if (cfg.enableUiTarsFallback &&
             cfg.openRouterApiKey.isNotBlank() &&
-            (snapshot.nodes.isEmpty() || stuck) &&
-            !snapshot.screenshotBase64Jpeg.isNullOrBlank()
+            (snapshot.nodes.size < 6 || stuck)
         ) {
-            val uiTarsClient = OpenAiCompatibleClient(
-                baseUrl = CloudProvider.OPENROUTER.defaultBaseUrl,
-                apiKey = cfg.openRouterApiKey.trim(),
-                modelId = cfg.uiTarsModel,
-                tier = ExecutionTier.CLOUD_VISUAL_FALLBACK,
-                isLocal = false
-            )
-            val uiTarsAttempt = runSuspendCatching {
-                uiTarsClient.decideNextAction(
-                    systemPrompt = SystemPrompts.visualGroundingPrompt,
-                    userPrompt = "Goal: ${memory.working.value.goal}\nFind the right UI element to tap on this screen.",
-                    screenshotBase64Jpeg = snapshot.screenshotBase64Jpeg
+            val cleanFrame = runSuspendCatching {
+                executor.captureSnapshot(
+                    includeScreenshot = true,
+                    forceFresh = false,
+                    drawMarks = false,
+                    highRes = true
+                ).screenshotBase64Jpeg
+            }.getOrNull() ?: snapshot.screenshotBase64Jpeg
+            if (!cleanFrame.isNullOrBlank()) {
+                val uiTarsClient = OpenAiCompatibleClient(
+                    baseUrl = CloudProvider.OPENROUTER.defaultBaseUrl,
+                    apiKey = cfg.openRouterApiKey.trim(),
+                    modelId = cfg.uiTarsModel,
+                    tier = ExecutionTier.CLOUD_VISUAL_FALLBACK,
+                    isLocal = false
                 )
+                val uiTarsPrompt = buildString {
+                    appendLine("Goal: ${memory.working.value.goal}")
+                    val recent = memory.working.value.stepSummaries.takeLast(4)
+                    if (recent.isNotEmpty()) {
+                        appendLine("Recent steps:")
+                        recent.forEach { appendLine("- ${it.actionSummary} -> ${it.outcome}") }
+                    }
+                    appendLine("Find the exact pixel coordinate (0..1000) to tap on this clean screenshot.")
+                }
+                val uiTarsAttempt = runSuspendCatching {
+                    uiTarsClient.decideNextAction(
+                        systemPrompt = SystemPrompts.visualGroundingPrompt,
+                        userPrompt = uiTarsPrompt,
+                        screenshotBase64Jpeg = cleanFrame
+                    )
+                }
+                if (uiTarsAttempt.isSuccess) return uiTarsAttempt.getOrThrow()
             }
-            if (uiTarsAttempt.isSuccess) return uiTarsAttempt.getOrThrow()
         }
 
         // Layer 1: Try Local NPU (Sico-GUI-4B) when enabled, healthy, and not stuck
@@ -915,17 +1382,16 @@ class AgentOrchestrator(
                 localClient.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
             }
             if (localAttempt.isSuccess) return localAttempt.getOrThrow()
-            // Back off unreachable localhost NPU for 2 minutes so subsequent steps stay fast!
             localNpuBackoffUntilMs = System.currentTimeMillis() + 120_000L
             if (cloudClient == null && fallbackCloudClient == null) throw localAttempt.exceptionOrNull()!!
         }
 
-        // Dynamic adaptive reasoning client: escalates Gemini (deepThinking=true) and GLM-5.4 ("high") whenever stuck!
+        // Dynamic adaptive reasoning: escalates Gemini (deepThinking=true) and GLM-5.4 ("high") whenever stuck!
         val escalateReasoning = memory.working.value.unchangedStateStreak >= 1
         val activePrimary = if (escalateReasoning) (cloudHighClient ?: cloudClient) else cloudClient
         val activeFallback = if (escalateReasoning) (fallbackHighClient ?: fallbackCloudClient) else fallbackCloudClient
 
-        // Layer 2: Primary Cloud Frontier Brain with Automatic Failover (e.g. Gemini <-> Z.ai GLM-5.4)
+        // Layer 2: Primary Split-Brain Cloud Frontier with Automatic Failover (e.g. GLM-5.4 <-> Gemini 3.5/3.8)
         if (activePrimary != null) {
             val primaryAttempt = runSuspendCatching {
                 activePrimary.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
@@ -933,7 +1399,8 @@ class AgentOrchestrator(
             if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
             if (activeFallback != null) {
-                val fbName = cfg.secondaryFallbackProvider?.displayName ?: "Cadangan"
+                val fbName = fallbackProvider?.displayName ?: "Cadangan"
+                Log.w("SkydiveAgent", "Primary ${primaryProvider.displayName} failed (${primaryAttempt.exceptionOrNull()?.message}) -> auto-fallback to $fbName")
                 _uiState.update {
                     it.copy(
                         statusHeadline = "Auto-fallback ke $fbName...",
@@ -948,8 +1415,18 @@ class AgentOrchestrator(
         return activeFallback!!.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
     }
 
-    private suspend fun guardIfSensitive(action: AgentAction, cfg: AgentConfig): Boolean {
+    private suspend fun guardIfSensitive(
+        action: AgentAction,
+        snapshot: ScreenSnapshot,
+        cfg: AgentConfig,
+        delegated: DelegatedRunConfig?
+    ): Boolean {
         if (!cfg.confirmSensitiveActions || !action.isSensitive) return true
+
+        val risk = classifyActionRiskForOrchestrator(action, snapshot)
+        if (delegated != null) {
+            return delegated.onConfirmSensitive(risk, action.label, action.label, action, snapshot)
+        }
 
         val deferred = CompletableDeferred<Boolean>()
         confirmationGate = deferred
@@ -960,7 +1437,7 @@ class AgentOrchestrator(
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.AWAITING_CONFIRMATION,
-                    statusHeadline = "Konfirmasi Aksi Sensitif",
+                    statusHeadline = if (risk == ActionRiskLevel.HIGH_HARD_CONFIRM) "Konfirmasi Aksi Kritis" else "Lanjut otomatis dalam ${sec}d",
                     detailMessage = action.label,
                     pendingConfirmation = PendingConfirmation(
                         action = action,
@@ -969,7 +1446,6 @@ class AgentOrchestrator(
                     )
                 )
             }
-            // Instant wakeup on user tap (0ms instead of waiting out full 1000ms delay!)
             val tapped = withTimeoutOrNull(1000L) { deferred.await() }
             if (tapped != null) {
                 _uiState.update { it.copy(pendingConfirmation = null) }
@@ -977,7 +1453,13 @@ class AgentOrchestrator(
             }
         }
 
-        // Show 0 ("Menunggu konfirmasi") cleanly instead of freezing at (1s)
+        // 2-Tier Safety Parity with Live: MEDIUM_COUNTDOWN auto-proceeds after countdown unless cancelled;
+        // HIGH_HARD_CONFIRM (Bayar / Transfer / Hapus permanen) always requires explicit tap!
+        if (risk == ActionRiskLevel.MEDIUM_COUNTDOWN) {
+            _uiState.update { it.copy(pendingConfirmation = null) }
+            return true
+        }
+
         _uiState.update {
             it.copy(
                 pendingConfirmation = PendingConfirmation(
@@ -990,6 +1472,23 @@ class AgentOrchestrator(
         val proceed = deferred.await()
         _uiState.update { it.copy(pendingConfirmation = null) }
         return proceed
+    }
+
+    private fun classifyActionRiskForOrchestrator(action: AgentAction, snapshot: ScreenSnapshot): ActionRiskLevel {
+        val node = when (action) {
+            is AgentAction.TapNode -> snapshot.nodes.firstOrNull { it.somId == action.somId }
+            is AgentAction.LongPressNode -> snapshot.nodes.firstOrNull { it.somId == action.somId }
+            else -> null
+        }
+        val classified = FastPathEngine.classifyActionRisk(
+            text = node?.displayLabel ?: action.label,
+            viewId = node?.viewId.orEmpty(),
+            reason = action.label,
+            isAggregatedCard = node?.isAggregatedCard == true,
+            isUnlabeled = node?.isUnlabeled == true,
+            packageName = snapshot.packageName
+        )
+        return if (classified != ActionRiskLevel.NONE) classified else ActionRiskLevel.MEDIUM_COUNTDOWN
     }
 
     private suspend fun pauseForSecureHandoff(reason: String): Boolean {
@@ -1057,50 +1556,82 @@ class AgentOrchestrator(
         return executor.executeAction(action, snapshot)
     }
 
-    private fun mapPayloadToAction(payload: LlmActionPayload, snapshot: ScreenSnapshot): AgentAction {
+    private fun mapPayloadToAction(
+        payload: LlmActionPayload,
+        snapshot: ScreenSnapshot,
+        goal: String = ""
+    ): AgentAction {
         val sensitive = payload.sensitive == true
-        return when (payload.action.lowercase().trim()) {
-            "tap" -> {
+        val rawAct = payload.action.lowercase().trim()
+        return when (rawAct) {
+            "tap", "tap_element", "click" -> {
                 val id = payload.som_id
-                val node = id?.let { target -> snapshot.nodes.firstOrNull { it.somId == target } }
-                if (node != null) {
+                val initialNode = id?.let { target -> snapshot.nodes.firstOrNull { it.somId == target } }
+                if (initialNode != null) {
+                    val semantic = LiveTargetLockOn.verifyAndGroundSemanticTarget(
+                        chosenNode = initialNode,
+                        snapshot = snapshot,
+                        targetText = payload.target_text.orEmpty(),
+                        reason = payload.thought.ifBlank { payload.instruction.orEmpty() },
+                        userUtterance = goal
+                    )
+                    val node = semantic.resolvedNode
+                    if (semantic.wasCorrected) {
+                        Log.w("SkydiveAgent", semantic.correctionNote)
+                    }
+                    val risk = FastPathEngine.classifyActionRisk(
+                        text = node.displayLabel,
+                        viewId = node.viewId,
+                        reason = payload.thought,
+                        isAggregatedCard = node.isAggregatedCard,
+                        isUnlabeled = node.isUnlabeled,
+                        packageName = snapshot.packageName
+                    )
                     AgentAction.TapNode(
                         somId = node.somId,
                         label = "Ketuk \"${node.displayLabel}\"",
-                        isSensitive = sensitive || FastPathEngine.isSensitiveLabel(node.displayLabel, node.viewId, payload.thought)
+                        isSensitive = sensitive || risk != ActionRiskLevel.NONE
                     )
                 } else if (payload.x != null && payload.y != null) {
                     AgentAction.TapNormalized(
-                        xNorm = payload.x,
-                        yNorm = payload.y,
+                        xNorm = payload.x.coerceIn(0, 1000),
+                        yNorm = payload.y.coerceIn(0, 1000),
                         label = payload.instruction ?: "Ketuk layar",
                         isSensitive = sensitive
                     )
                 } else {
-                    AgentAction.Wait(600L, "Menyesuaikan tampilan...")
+                    AgentAction.Wait(600L, label = "Menyesuaikan tampilan...")
                 }
             }
             "tap_xy" -> AgentAction.TapNormalized(
-                xNorm = (payload.x ?: 500).coerceIn(0, 1000),
-                yNorm = (payload.y ?: 500).coerceIn(0, 1000),
-                label = payload.instruction ?: "Ketuk koordinat (${payload.x},${payload.y})",
+                xNorm = (payload.x ?: payload.x1 ?: 500).coerceIn(0, 1000),
+                yNorm = (payload.y ?: payload.y1 ?: 500).coerceIn(0, 1000),
+                label = payload.instruction ?: "Ketuk koordinat (${payload.x ?: payload.x1},${payload.y ?: payload.y1})",
                 isSensitive = sensitive
             )
-            "long_press" -> {
+            "long_press", "long_press_element" -> {
                 val id = payload.som_id
                 val node = id?.let { target -> snapshot.nodes.firstOrNull { it.somId == target } }
                 val dur = (payload.duration_ms ?: 750).coerceIn(450, 2200).toLong()
                 if (node != null) {
+                    val risk = FastPathEngine.classifyActionRisk(
+                        text = node.displayLabel,
+                        viewId = node.viewId,
+                        reason = payload.thought,
+                        isAggregatedCard = node.isAggregatedCard,
+                        isUnlabeled = node.isUnlabeled,
+                        packageName = snapshot.packageName
+                    )
                     AgentAction.LongPressNode(
                         somId = node.somId,
                         durationMs = dur,
                         label = "Tekan lama \"${node.displayLabel}\"",
-                        isSensitive = sensitive || FastPathEngine.isSensitiveLabel(node.displayLabel, node.viewId, payload.thought)
+                        isSensitive = sensitive || risk != ActionRiskLevel.NONE
                     )
                 } else {
                     AgentAction.LongPressNormalized(
-                        xNorm = (payload.x ?: 500).coerceIn(0, 1000),
-                        yNorm = (payload.y ?: 500).coerceIn(0, 1000),
+                        xNorm = (payload.x ?: payload.x1 ?: 500).coerceIn(0, 1000),
+                        yNorm = (payload.y ?: payload.y1 ?: 500).coerceIn(0, 1000),
                         durationMs = dur,
                         label = payload.instruction ?: "Tekan lama layar",
                         isSensitive = sensitive
@@ -1108,33 +1639,39 @@ class AgentOrchestrator(
                 }
             }
             "long_press_xy" -> AgentAction.LongPressNormalized(
-                xNorm = (payload.x ?: 500).coerceIn(0, 1000),
-                yNorm = (payload.y ?: 500).coerceIn(0, 1000),
+                xNorm = (payload.x ?: payload.x1 ?: 500).coerceIn(0, 1000),
+                yNorm = (payload.y ?: payload.y1 ?: 500).coerceIn(0, 1000),
                 durationMs = (payload.duration_ms ?: 750).coerceIn(450, 2200).toLong(),
-                label = payload.instruction ?: "Tekan lama (${payload.x},${payload.y})",
+                label = payload.instruction ?: "Tekan lama (${payload.x ?: payload.x1},${payload.y ?: payload.y1})",
                 isSensitive = sensitive
             )
-            "double_tap" -> {
+            "double_tap", "double_tap_xy" -> {
                 val id = payload.som_id
                 val node = id?.let { target -> snapshot.nodes.firstOrNull { it.somId == target } }
                 if (node != null) {
                     AgentAction.DoubleTapNode(node.somId, "Ketuk ganda \"${node.displayLabel}\"")
                 } else {
                     AgentAction.DoubleTapNormalized(
-                        xNorm = (payload.x ?: 500).coerceIn(0, 1000),
-                        yNorm = (payload.y ?: 500).coerceIn(0, 1000),
+                        xNorm = (payload.x ?: payload.x1 ?: 500).coerceIn(0, 1000),
+                        yNorm = (payload.y ?: payload.y1 ?: 500).coerceIn(0, 1000),
                         label = payload.instruction ?: "Ketuk ganda"
                     )
                 }
             }
-            "drag_xy" -> AgentAction.DragNormalized(
-                startXNorm = (payload.x ?: 500).coerceIn(0, 1000),
-                startYNorm = (payload.y ?: 500).coerceIn(0, 1000),
-                endXNorm = (payload.x2 ?: 500).coerceIn(0, 1000),
-                endYNorm = (payload.y2 ?: 500).coerceIn(0, 1000),
-                durationMs = (payload.duration_ms ?: 450).coerceIn(180, 1800).toLong(),
-                label = payload.instruction ?: "Seret (${payload.x},${payload.y})->(${payload.x2},${payload.y2})"
-            )
+            "drag_xy" -> {
+                val sx = (payload.x ?: payload.x1 ?: 500).coerceIn(0, 1000)
+                val sy = (payload.y ?: payload.y1 ?: 500).coerceIn(0, 1000)
+                val ex = (payload.x2 ?: 500).coerceIn(0, 1000)
+                val ey = (payload.y2 ?: 500).coerceIn(0, 1000)
+                AgentAction.DragNormalized(
+                    startXNorm = sx,
+                    startYNorm = sy,
+                    endXNorm = ex,
+                    endYNorm = ey,
+                    durationMs = (payload.duration_ms ?: 450).coerceIn(180, 1800).toLong(),
+                    label = payload.instruction ?: "Seret ($sx,$sy)->($ex,$ey)"
+                )
+            }
             "pinch_zoom" -> {
                 val zoomIn = payload.zoom_in ?: !(payload.direction?.lowercase()?.trim() in setOf("out", "zoom_out", "perkecil"))
                 AgentAction.PinchZoom(
@@ -1155,12 +1692,12 @@ class AgentOrchestrator(
                         label = payload.instruction ?: "Multi-Kursor (${mapped.size} aksi)"
                     )
                 } else {
-                    AgentAction.Wait(450L, "Langkah batch kosong")
+                    AgentAction.Wait(450L, label = "Langkah batch kosong")
                 }
             }
             "deep_action" -> {
                 val q = (payload.query ?: payload.text).orEmpty().trim()
-                if (q.isBlank()) return AgentAction.Wait(350L, "Query deep_action kosong")
+                if (q.isBlank()) return AgentAction.Wait(350L, label = "Query deep_action kosong")
                 val kind = when (payload.intent_kind?.lowercase()?.trim()) {
                     "youtube_search" -> DeepIntentKind.YOUTUBE_SEARCH
                     "spotify_search" -> DeepIntentKind.SPOTIFY_SEARCH
@@ -1170,6 +1707,7 @@ class AgentOrchestrator(
                     "shopee_search" -> DeepIntentKind.SHOPEE_SEARCH
                     "tokopedia_search" -> DeepIntentKind.TOKOPEDIA_SEARCH
                     "open_url" -> DeepIntentKind.WEB_URL
+                    "settings_page" -> DeepIntentKind.SETTINGS_PAGE
                     "whatsapp_chat" -> DeepIntentKind.WHATSAPP_CHAT
                     else -> DeepIntentKind.WEB_SEARCH
                 }
@@ -1178,32 +1716,41 @@ class AgentOrchestrator(
                         val cleaned = q.removePrefix("http://")
                         val candidate = if (cleaned.startsWith("https://", ignoreCase = true)) cleaned else "https://$cleaned"
                         if (Regex("^https://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$").matches(candidate)) candidate
-                        else return AgentAction.Wait(350L, "URL tidak valid ditolak keamanan")
+                        else return AgentAction.Wait(350L, label = "URL tidak valid ditolak keamanan")
                     }
                     DeepIntentKind.WHATSAPP_CHAT -> {
-                        if (q.startsWith("https://wa.me/", ignoreCase = true)) q
+                        val base = if (q.startsWith("https://wa.me/", ignoreCase = true)) q
                         else {
                             val digits = q.filter { it.isDigit() }.let { d ->
                                 if (d.startsWith("0")) "62" + d.drop(1) else d
                             }
                             if (digits.length >= 8) "https://wa.me/$digits"
-                            else return AgentAction.Wait(350L, "Nomor WhatsApp tidak valid")
+                            else return AgentAction.Wait(350L, label = "Nomor WhatsApp tidak valid")
                         }
+                        val msg = payload.message?.trim().orEmpty()
+                        if (msg.isNotBlank() && !base.contains("text=")) {
+                            "$base?text=${URLEncoder.encode(msg, "UTF-8")}"
+                        } else base
                     }
                     else -> q
                 }
                 AgentAction.LaunchDeepIntent(kind, safeUri, payload.instruction ?: "Aksi cepat: $q")
             }
-            "type" -> AgentAction.TypeText(
-                somId = payload.som_id,
-                text = payload.text.orEmpty(),
-                submit = payload.submit == true,
-                append = payload.append == true,
-                clearOnly = payload.clear_only == true,
-                label = if (payload.clear_only == true) "Hapus isi kolom" else "Ketik \"${payload.text.orEmpty().take(32)}\"",
-                isSensitive = sensitive
-            )
-            "swipe" -> {
+            "type", "type_text", "type_xy", "clear_text" -> {
+                val isClear = rawAct == "clear_text" || payload.clear_only == true
+                AgentAction.TypeText(
+                    somId = payload.som_id,
+                    text = payload.text.orEmpty(),
+                    submit = payload.submit == true,
+                    append = payload.append == true,
+                    clearOnly = isClear,
+                    xNorm = (payload.x ?: payload.x1)?.coerceIn(0, 1000),
+                    yNorm = (payload.y ?: payload.y1)?.coerceIn(0, 1000),
+                    label = if (isClear) "Hapus isi kolom" else "Ketik \"${payload.text.orEmpty().take(32)}\"",
+                    isSensitive = sensitive
+                )
+            }
+            "swipe", "scroll", "swipe_screen" -> {
                 val dir = when (payload.direction?.lowercase()) {
                     "up" -> SwipeDirection.UP
                     "left" -> SwipeDirection.LEFT
@@ -1219,15 +1766,34 @@ class AgentOrchestrator(
                 val pane = payload.pane?.lowercase()?.trim()?.takeIf { it in setOf("left", "right", "full") } ?: "full"
                 AgentAction.Swipe(dir, "Geser ${dir.name.lowercase()}", distanceFraction = distFrac, repeat = rep, pane = pane)
             }
-            "key" -> {
-                val key = when (payload.key?.lowercase()) {
-                    "home" -> SystemKeyAction.HOME
-                    "recents" -> SystemKeyAction.RECENTS
-                    "notifications" -> SystemKeyAction.NOTIFICATIONS
-                    "quick_settings" -> SystemKeyAction.QUICK_SETTINGS
-                    else -> SystemKeyAction.BACK
+            "scroll_and_find" -> {
+                val q = (payload.query ?: payload.text ?: payload.target_text).orEmpty().trim()
+                val dir = when (payload.direction?.lowercase()) {
+                    "up" -> SwipeDirection.UP
+                    "left" -> SwipeDirection.LEFT
+                    "right" -> SwipeDirection.RIGHT
+                    else -> SwipeDirection.DOWN
                 }
-                AgentAction.SystemKey(key, "Tombol ${key.name.lowercase()}")
+                val pane = payload.pane?.lowercase()?.trim()?.takeIf { it in setOf("left", "right", "full") } ?: "full"
+                AgentAction.ScrollAndFind(
+                    query = q,
+                    direction = dir,
+                    maxScrolls = (payload.max_scrolls ?: 5).coerceIn(1, 8),
+                    tapWhenFound = payload.tap_when_found ?: true,
+                    pane = pane,
+                    label = "Cari & scroll '$q'"
+                )
+            }
+            "key", "system_key", "press_key" -> {
+                val k = payload.key?.lowercase()?.trim().orEmpty()
+                when (k) {
+                    "home" -> AgentAction.SystemKey(SystemKeyAction.HOME, "Tombol home")
+                    "recents" -> AgentAction.SystemKey(SystemKeyAction.RECENTS, "Tombol recents")
+                    "notifications" -> AgentAction.SystemKey(SystemKeyAction.NOTIFICATIONS, "Panel notifikasi")
+                    "quick_settings" -> AgentAction.SystemKey(SystemKeyAction.QUICK_SETTINGS, "Panel cepat")
+                    "back", "" -> AgentAction.SystemKey(SystemKeyAction.BACK, "Tombol kembali")
+                    else -> AgentAction.PressKey(k, "Tombol $k")
+                }
             }
             "device_control" -> mapDeviceControlPayload(payload, sensitive)
             "open_app" -> {
@@ -1240,7 +1806,7 @@ class AgentOrchestrator(
                     label = "Buka ${payload.app_name ?: pkg}"
                 )
             }
-            "guide" -> {
+            "guide", "guide_highlight" -> {
                 val bounds = payload.som_id?.let { id ->
                     snapshot.nodes.firstOrNull { it.somId == id }?.boundsNorm
                 } ?: if (payload.x != null && payload.y != null) {
@@ -1257,17 +1823,22 @@ class AgentOrchestrator(
                     instruction = payload.instruction ?: payload.answer ?: "Ketuk area yang disorot"
                 )
             }
-            "wait" -> AgentAction.Wait(1100L, payload.instruction ?: "Menunggu...")
+            "wait", "wait_for_screen", "wait_moment" -> AgentAction.Wait(
+                durationMs = (payload.duration_ms ?: 1100).coerceIn(250, 5000).toLong(),
+                expectedText = payload.expected_text?.takeIf { it.isNotBlank() },
+                label = payload.instruction ?: "Menunggu layar..."
+            )
             "handoff" -> AgentAction.RequestSecureHandoff(
                 reason = payload.instruction ?: "Diperlukan konfirmasi manual pada layar keamanan."
             )
-            "error" -> AgentAction.Wait(700L, payload.answer ?: "Mencoba ulang analisis layar...")
-            "ask_user" -> AgentAction.Done(
-                answer = payload.answer ?: payload.instruction ?: payload.thought.ifBlank { "Bisa diperjelas maksudnya?" }
+            "error" -> AgentAction.Wait(650L, label = payload.answer ?: "Mencoba ulang analisis layar...")
+            "ask_user" -> AgentAction.AskUser(
+                question = payload.instruction ?: payload.answer ?: payload.thought.ifBlank { "Bisa diperjelas maksudnya?" }
             )
-            else -> AgentAction.Done(
+            "done", "finished", "complete" -> AgentAction.Done(
                 answer = payload.answer ?: payload.instruction ?: payload.thought.ifBlank { "Tugas selesai." }
             )
+            else -> AgentAction.UnknownAction(rawAct)
         }
     }
 
@@ -1329,7 +1900,17 @@ class AgentOrchestrator(
             "hide_orb" -> DeviceControlKind.HIDE_ORB
             "move_orb" -> DeviceControlKind.MOVE_ORB
             "banking_mode" -> DeviceControlKind.BANKING_MODE
-            else -> return AgentAction.Wait(400L, payload.instruction ?: "Kontrol perangkat tidak dikenal")
+            "wifi_on" -> DeviceControlKind.WIFI_ON
+            "wifi_off" -> DeviceControlKind.WIFI_OFF
+            "bluetooth_on" -> DeviceControlKind.BLUETOOTH_ON
+            "bluetooth_off" -> DeviceControlKind.BLUETOOTH_OFF
+            "mobile_data_on" -> DeviceControlKind.MOBILE_DATA_ON
+            "mobile_data_off" -> DeviceControlKind.MOBILE_DATA_OFF
+            "dnd_on" -> DeviceControlKind.DND_ON
+            "dnd_off" -> DeviceControlKind.DND_OFF
+            "dark_mode_on" -> DeviceControlKind.DARK_MODE_ON
+            "dark_mode_off" -> DeviceControlKind.DARK_MODE_OFF
+            else -> return AgentAction.Wait(400L, label = payload.instruction ?: "Kontrol perangkat tidak dikenal")
         }
         val strArg = when (kind) {
             DeviceControlKind.VOLUME_UP,
@@ -1386,21 +1967,11 @@ class AgentOrchestrator(
         deepThinking: Boolean = false
     ): LlmClient? {
         if (!cfg.enableCloudBrain) return null
-        val key = when (provider) {
-            CloudProvider.GEMINI -> cfg.geminiApiKey.trim()
-            CloudProvider.ZAI_GLM -> cfg.glmApiKey.trim()
-            CloudProvider.OPENAI -> cfg.openAiApiKey.trim()
-            CloudProvider.OPENROUTER -> cfg.openRouterApiKey.trim()
-        }
+        val key = cfg.apiKeyFor(provider)
         if (key.isBlank()) return null
 
-        val isPrimary = provider == cfg.cloudProvider
-        val modelId = if (isPrimary) cfg.activeModelId else (cfg.customModelsByProvider[provider]?.trim()?.takeIf { it.isNotBlank() && !com.skydive.fold.core.config.looksLikeApiKey(it) } ?: provider.defaultModel)
-        val baseUrl = when {
-            isPrimary && cfg.customBaseUrl.isNotBlank() -> cfg.customBaseUrl.trim()
-            provider == CloudProvider.ZAI_GLM -> cfg.glmBaseUrl
-            else -> provider.defaultBaseUrl
-        }
+        val modelId = cfg.resolvedModelFor(provider)
+        val baseUrl = cfg.baseUrlFor(provider)
 
         val resolvedGlmEffort = when {
             effortOverride != null -> effortOverride

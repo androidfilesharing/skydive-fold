@@ -36,7 +36,6 @@ object LiveSpeechPolicy {
         "scroll_and_find",
         "open_app",
         "deep_action",
-        "guide_highlight",
         "system_key",
         "save_working_note",
         "recall_skill",
@@ -92,9 +91,25 @@ object LiveSpeechPolicy {
         Regex("\\b(jangan|stop|gak\\s+usah|nggak\\s+usah|tidak\\s+perlu|tak\\s+perlu)\\s+(dengar\\w*|denger\\w*|mendengar\\w*|merespon\\w*|bicara|ngomong)\\b"),
         Regex("\\b(sky|skydive|orb)\\s+(diam|diem|berhenti|stop|tidur|istirahat|matikan|tutup|selesai|cukup)\\b"),
         Regex("\\b(diam|diem|tidur|istirahat)\\s+(dulu|ya|sebentar|selama|sky|orb)\\b"),
-        Regex("^(diam|diem|stop|berhenti|tutup\\s+sesi|matikan\\s+live|cukup|sudah\\s+cukup|selesai|dadah|bye|bye\\s+sky|stop\\s+listening|go\\s+to\\s+sleep|mute\\s+yourself)[.!?,\\s]*$"),
+        Regex("^(tutup\\s+sesi|matikan\\s+live|matikan\\s+sky|dadah|bye|bye\\s+sky|stop\\s+listening|go\\s+to\\s+sleep|mute\\s+yourself)[.!?,\\s]*$"),
         Regex("\\b(stop\\s+listening|pause\\s+listening|mute\\s+mic|turn\\s+off\\s+listening|go\\s+to\\s+sleep)\\b")
     )
+
+    private val cancelTaskCommandPatterns = listOf(
+        Regex("^(stop|setop|berhenti|batal|batalkan|cancel|jangan|cukup|sudah\\s+cukup|gak\\s+jadi|nggak\\s+jadi|tidak\\s+jadi|hentikan)[.!?,\\s]*$"),
+        Regex("\\b(batalkan|hentikan|stop|berhenti)\\s+(?:tugas|aksi|kerjaan|proses|eksekusi|ini|dulu|sekarang)\\b")
+    )
+
+    /**
+     * Detects quick task-cancel / stop-action commands ("stop", "batal", "cukup", "jangan", "batalkan tugas")
+     * that abort an active autonomous task or silence speech WITHOUT killing the Live Voice Shell!
+     */
+    fun parseCancelTaskCommand(userUtterance: String): Boolean {
+        val clean = normalizeSpeech(userUtterance)
+        if (clean.length < 3) return false
+        if (stopExclusionActionRegex.containsMatchIn(clean)) return false
+        return cancelTaskCommandPatterns.any { it.containsMatchIn(clean) }
+    }
 
     private val indonesianSpokenNumberWords = mapOf(
         "satu" to 1, "se" to 1, "dua" to 2, "tiga" to 3, "empat" to 4, "lima" to 5,
@@ -273,38 +288,38 @@ object LiveSpeechPolicy {
         if (explicitRepeatRequestRegex.containsMatchIn(lastUserUtterance.lowercase(Locale.ROOT))) {
             return false
         }
-        // 1. Check repeated sentences separated by punctuation
+        // 1. Check ADJACENT repeated sentences separated by punctuation (allows structured comparisons/lists!)
         val sentences = currentTurnText
             .split(Regex("[.!?\\n]+"))
             .map { normalizeSpeech(it) }
-            .filter { it.length >= 14 }
+            .filter { it.length >= 16 }
         if (sentences.size >= 2) {
             val latest = sentences.last()
+            val prev = sentences[sentences.lastIndex - 1]
+            if (latest == prev || (latest.length >= 20 && (latest.startsWith(prev) || prev.startsWith(latest)))) {
+                return true
+            }
             val latestTokens = meaningfulWords(latest)
-            for (i in 0 until sentences.lastIndex) {
-                val earlier = sentences[i]
-                if (latest == earlier || latest.startsWith(earlier) || earlier.startsWith(latest)) {
+            val prevTokens = meaningfulWords(prev)
+            if (latestTokens.size >= 4 && prevTokens.size >= 4) {
+                val shared = latestTokens.count { it in prevTokens }
+                val minSize = minOf(latestTokens.size, prevTokens.size)
+                if (shared >= 4 && (shared.toFloat() / minSize.toFloat()) >= 0.85f) {
                     return true
-                }
-                val earlierTokens = meaningfulWords(earlier)
-                if (latestTokens.size >= 3 && earlierTokens.size >= 3) {
-                    val shared = latestTokens.count { it in earlierTokens }
-                    val minSize = minOf(latestTokens.size, earlierTokens.size)
-                    if (shared >= 3 && (shared.toFloat() / minSize.toFloat()) >= 0.75f) {
-                        return true
-                    }
                 }
             }
         }
-        // 2. Check repeated contiguous 4-word phrases even without punctuation
+        // 2. Check ADJACENT repeated contiguous 5-word stutter phrases (within 8 words of previous occurrence)
         val words = normalizeSpeech(currentTurnText).split(" ").filter { it.isNotEmpty() }
-        if (words.size >= 8) {
-            val seenNgrams = HashSet<String>()
-            for (i in 0..(words.size - 4)) {
-                val gram = "${words[i]} ${words[i + 1]} ${words[i + 2]} ${words[i + 3]}"
-                if (gram.length >= 16 && !seenNgrams.add(gram)) {
+        if (words.size >= 10) {
+            val lastPos = HashMap<String, Int>()
+            for (i in 0..(words.size - 5)) {
+                val gram = "${words[i]} ${words[i + 1]} ${words[i + 2]} ${words[i + 3]} ${words[i + 4]}"
+                val prevIdx = lastPos[gram]
+                if (gram.length >= 20 && prevIdx != null && (i - prevIdx) <= 8) {
                     return true
                 }
+                lastPos[gram] = i
             }
         }
         return false
@@ -368,6 +383,13 @@ object LiveSpeechPolicy {
         if (userLower.isNotEmpty() && explicitForeignLanguageRequestRegex.containsMatchIn(userLower)) {
             return false
         }
+        // If user themselves spoke English in this turn, match their language naturally!
+        if (userLower.isNotEmpty()) {
+            val userWords = normalizeSpeech(userLower).split(" ").filter { it.isNotEmpty() }
+            val userEng = userWords.count { it in englishGrammarStopWords }
+            val userIndo = userWords.count { it in indonesianCommonWords }
+            if (userWords.size >= 3 && userEng >= 2 && userIndo == 0) return false
+        }
 
         // Strip quoted titles/button labels ("How Can I Build AI", 'No Problem') before language checks
         val unquoted = raw.replace(Regex("[\"'][^\"']{1,90}[\"']"), " ").trim()
@@ -375,17 +397,17 @@ object LiveSpeechPolicy {
         val words = normalizeSpeech(lower).split(" ").filter { it.isNotEmpty() }
         val indoCount = words.count { it in indonesianCommonWords }
 
-        // 1. Non-Latin script (allow quoted foreign titles when surrounded by >=2 Indonesian words!)
+        // 1. Non-Latin script (Japanese/CJK/Korean/Arabic/Cyrillic/Thai) triggers immediately from >=4 chars
         val nonLatinCount = nonLatinScriptRegex.findAll(unquoted).count()
         if (nonLatinCount >= 2 && indoCount < 2) return true
 
-        // 2. Unmistakable English assistant / grammar phrases (skip if clearly speaking Indonesian!)
-        if (indoCount < 2 && unmistakableEnglishPhrasePatterns.any { it.containsMatchIn(lower) }) {
+        // 2. Unmistakable English assistant sentences require >=16 chars so brief loanwords ("Sorry", "Done ya") never misfire!
+        if (raw.length >= 16 && indoCount < 2 && unmistakableEnglishPhrasePatterns.any { it.containsMatchIn(lower) }) {
             return true
         }
 
-        // 3. English grammar word ratio check for multi-word outputs
-        if (words.size >= 4) {
+        // 3. English grammar word ratio check for longer multi-word outputs (>=24 chars)
+        if (raw.length >= 24 && words.size >= 4) {
             val engCount = words.count { it in englishGrammarStopWords }
             if (engCount >= 3 && indoCount == 0) return true
             if (words.size >= 6 && engCount >= 3 && engCount >= indoCount * 3) return true
@@ -409,8 +431,9 @@ object LiveSpeechPolicy {
     )
 
     private val secondaryActionInOpenAppRegex = Regex(
-        "\\b(lihat|liat|liatin|cek|story|stories|telepon|telpon|call|tonton|nonton|scroll|geser|klik|ketuk|pencet|" +
-            "pilih|saldo|foto|hapus|matikan|nyalakan|setting|pengaturan|profil|keranjang|chat|pesan|video|lagu|dm)\\b"
+        "\\b(lihat|liat|liatin|cek|story|stories|reels|gofood|goride|gocar|gopay|grabfood|grabcar|grabbike|" +
+            "album|alarm|timer|selfie|telepon|telpon|call|tonton|nonton|scroll|geser|klik|ketuk|pencet|" +
+            "pilih|saldo|foto|hapus|matikan|nyalakan|setting|pengaturan|profil|keranjang|chat|pesan|video|lagu|musik|dm|resep|dokumen|akun)\\b"
     )
 
     private val openAppCorrectionMarkers = Regex(
@@ -489,72 +512,70 @@ object LiveSpeechPolicy {
     ): Boolean {
         val cleanUser = normalizeSpeech(userUtterance)
         if (cleanUser.isEmpty()) return false
-        // Explicit pure app-open in current turn NEVER authorizes typing/searching!
-        if (isPureOpenAppUtterance(cleanUser)) return false
-        if (typingOrSearchIntentMarkers.containsMatchIn(cleanUser)) return true
+        val userWords = cleanUser.split(" ").filter { it.isNotBlank() }
 
-        val normQuery = normalizeSpeech(textOrQuery)
-        val textWords = meaningfulWords(normQuery)
-
-        // 1. Direct overlap with words user just spoke (e.g. dictation into an open input)
-        val userWords = meaningfulWords(cleanUser)
-        if (textWords.isNotEmpty() && userWords.any { it in textWords }) return true
-
-        // 2. Multi-turn context: short affirmative confirmation ("iya", "gas", "oke", "lanjut") or
-        //    cross-app carry-over when a recent turn (within last 2 turns) had typing/search intent or overlap!
-        val isShortAffirmative = Regex("^(?:iya|ya|oke|ok|gas|lanjut|boleh|sip|setuju|benar|betul|kirim|bener)(?:\\s+\\w+){0,3}$")
+        // Block ONLY when current turn is unambiguously:
+        // (a) a bare "buka <knownApp>" or "<knownApp> bukan <wrongApp>" app-open command, OR
+        // (b) a pure directional scroll ("geser ke bawah", "scroll up") with zero search/typing words!
+        val isPureScrollOnly = Regex("^(?:coba\\s+|tolong\\s+)?(?:geser|scroll|gulir)(?:\\s+ke)?\\s+(?:atas|bawah|kiri|kanan|up|down|left|right)(?:\\s+\\w+)?$")
             .matches(cleanUser)
-        if (recentUserTurns.isNotEmpty() && (isShortAffirmative || cleanUser.contains("juga") || cleanUser.contains("sama"))) {
-            val recentCombined = recentUserTurns.joinToString(" ") { normalizeSpeech(it) }
-            if (typingOrSearchIntentMarkers.containsMatchIn(recentCombined)) return true
-            val recentWords = meaningfulWords(recentCombined)
-            if (textWords.isNotEmpty() && recentWords.any { it in textWords }) return true
-        }
+        if (isPureScrollOnly) return false
 
-        // 3. Grounded in saved personal memory facts (e.g. "Ayo pulang ke rumah" -> saved address!)
-        if (textWords.isNotEmpty() && memoryFactValues.isNotEmpty()) {
-            val factWords = memoryFactValues.flatMap { meaningfulWords(normalizeSpeech(it)) }.toSet()
-            val overlap = textWords.count { it in factWords }
-            if (overlap >= 2 || (textWords.size == 1 && overlap == 1)) return true
+        val nonFiller = userWords.filter { tok ->
+            tok !in openAppFillerWords && !(cleanUser.contains("bukan $tok"))
         }
+        val isBareKnownAppOpen = openAppCorrectionMarkers.containsMatchIn(cleanUser) &&
+            !multiStepOrFollowUpMarkers.containsMatchIn(cleanUser) &&
+            !typingOrSearchIntentMarkers.containsMatchIn(cleanUser) &&
+            !secondaryActionInOpenAppRegex.containsMatchIn(cleanUser) &&
+            nonFiller.size in 1..2 &&
+            nonFiller.all { tok ->
+                appSynonymGroups.any { grp -> matchesAppToken(tok, grp) }
+            }
+        if (isBareKnownAppOpen) return false
 
-        return false
+        // All other active user turns (explicit requests, natural indirect commands, creative drafts,
+        // multi-turn answers like "Yang pertama di kiri", English commands, or follow-ups) are authorized!
+        return true
     }
 
     private val appSynonymGroups: List<Set<String>> = listOf(
-        setOf("whatsapp", "wa", "watsap", "whatsap", "chat", "pesan"),
-        setOf("instagram", "ig", "insta", "story", "reels"),
-        setOf("youtube", "yt", "yutub", "video"),
-        setOf("tokopedia", "tokped", "toko"),
+        setOf("whatsapp", "wa", "watsap", "whatsap"),
+        setOf("instagram", "ig", "insta"),
+        setOf("youtube", "yt", "yutub"),
+        setOf("tokopedia", "tokped"),
         setOf("shopee", "shope", "shopy", "sopi", "shopi"),
-        setOf("tiktok", "tt", "tik"),
-        setOf("twitter", "x", "twit", "tweet"),
+        setOf("tiktok", "tt"),
+        setOf("twitter", "x", "twit"),
         setOf("telegram", "tele", "tg"),
-        setOf("spotify", "musik", "music", "lagu"),
-        setOf("maps", "gmaps", "peta", "rute", "navigasi", "lokasi"),
-        setOf("camera", "kamera", "foto", "selfie"),
-        setOf("gallery", "galeri", "album", "foto"),
+        setOf("spotify"),
+        setOf("maps", "gmaps", "peta"),
+        setOf("camera", "kamera"),
+        setOf("gallery", "galeri"),
         setOf("settings", "setelan", "pengaturan"),
-        setOf("chrome", "browser", "web", "google"),
-        setOf("gmail", "email", "mail", "surel"),
+        setOf("chrome", "browser", "google"),
+        setOf("gmail", "email", "mail"),
         setOf("notes", "catatan", "note", "memo"),
-        setOf("calendar", "kalender", "jadwal"),
-        setOf("clock", "jam", "alarm", "timer"),
+        setOf("calendar", "kalender"),
+        setOf("clock", "jam"),
         setOf("facebook", "fb", "pesbuk"),
-        setOf("gojek", "goride", "gofood", "gocar", "gopay"),
-        setOf("grab", "grabfood", "grabcar", "grabbike"),
+        setOf("gojek"),
+        setOf("grab"),
         setOf("playstore", "play", "store"),
         setOf("files", "myfiles", "berkas", "file"),
         setOf("voicenote", "recorder", "perekam"),
         setOf("dialer", "phone", "telepon", "telpon"),
         setOf("contacts", "kontak"),
-        setOf("messages", "sms", "pesan"),
+        setOf("messages", "sms"),
         setOf("bca", "mbca", "mybca"),
         setOf("bri", "brimo"),
         setOf("bni", "wondr"),
         setOf("mandiri", "livin"),
         setOf("chatgpt", "gpt"),
-        setOf("mobilelegends", "ml", "mlbb")
+        setOf("mobilelegends", "ml", "mlbb"),
+        setOf("weather", "cuaca"),
+        setOf("translate", "penerjemah"),
+        setOf("calculator", "kalkulator")
     )
 
     private val implicitAppLaunchTaskRegex = Regex(
@@ -613,7 +634,6 @@ object LiveSpeechPolicy {
 
         val userWords = cleanUser.split(" ").filter { it.isNotBlank() }
         val nonFillerWords = userWords.filter { it !in openAppFillerWords && it !in duplicateStopWords }
-        // Check individual tokens AND space-joined bigrams ("cap" + "cut" -> "capcut", "bli" + "bli" -> "blibli")
         val bigrams = if (nonFillerWords.size >= 2) {
             (0 until nonFillerWords.lastIndex).map { "${nonFillerWords[it]}${nonFillerWords[it + 1]}" }
         } else emptyList()
@@ -623,14 +643,10 @@ object LiveSpeechPolicy {
         }
         if (hasDirectOrFuzzyAppMatch) return true
 
-        // Allow legitimate multi-word task commands or back-to-previous-app commands
-        if (userWords.size >= 2 &&
-            !isPureOpenAppUtterance(cleanUser) &&
-            implicitAppLaunchTaskRegex.containsMatchIn(cleanUser)
-        ) {
-            return true
-        }
-
+        // Reject clipped 1-word ASR noise fragments (e.g. "Tobi" or "buka Tobi" -> "Tokopedia"),
+        // while allowing ALL real multi-word commands ("Buka cuaca hari ini", "Hitung 25 kali 48")
+        // AND natural 2-turn choice replies ("Yang oren", "Yang pertama", "Yang kanan")!
+        if (nonFillerWords.size >= 2 || (userWords.size >= 2 && cleanUser.startsWith("yang "))) return true
         return false
     }
 

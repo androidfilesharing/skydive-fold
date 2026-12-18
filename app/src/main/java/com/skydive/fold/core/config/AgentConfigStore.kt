@@ -16,7 +16,7 @@ enum class GlmEndpointMode(val label: String, val baseUrl: String) {
 enum class CloudProvider(val displayName: String, val defaultModel: String, val defaultBaseUrl: String) {
     GEMINI(
         displayName = "Google Gemini",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-3.5-flash-lite",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta"
     ),
     ZAI_GLM(
@@ -86,32 +86,65 @@ data class AgentConfig(
     val speechLanguage: String = "id-ID",
     val speakReplies: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
-    // Skydive Fold 2.0 — Alive Edition
+    // Skydive Fold 2.0 / 3.0 — Alive Voice Shell + Autonomous Frontier Brain + Shizuku
     val enableGeminiLive: Boolean = true,
     val geminiLiveVoice: String = "Aoede",
     val enablePrivacyRedaction: Boolean = true,
     val enableGlidingCursor: Boolean = true,
     val enableWakeWord: Boolean = false,
-    val autoDuckMediaDuringLive: Boolean = true
+    val autoDuckMediaDuringLive: Boolean = true,
+    val enableShizukuBackend: Boolean = true,
+    val enableLiveAutonomousDelegation: Boolean = true,
+    val preferGlmForAutonomousBrain: Boolean = true
 ) {
     val hasGeminiLiveReady: Boolean
         get() = enableCloudBrain && enableGeminiLive && geminiApiKey.isNotBlank()
-    val activeApiKey: String
-        get() = when (cloudProvider) {
-            CloudProvider.OPENAI -> openAiApiKey.trim()
-            CloudProvider.GEMINI -> geminiApiKey.trim()
-            CloudProvider.ZAI_GLM -> glmApiKey.trim()
-            CloudProvider.OPENROUTER -> openRouterApiKey.trim()
+
+    /**
+     * Split-Brain Routing: When user has BOTH a Gemini Key (for ultra-fast Live Voice Shell)
+     * and a Z.ai GLM-5.4 Key, automatically route multi-step Autonomous GUI execution &
+     * System-2 Deep Brain to GLM-5.4 while Gemini Live stays dedicated to voice!
+     */
+    val effectiveAutonomousProvider: CloudProvider
+        get() = if (preferGlmForAutonomousBrain &&
+            cloudProvider == CloudProvider.GEMINI &&
+            glmApiKey.isNotBlank()
+        ) {
+            CloudProvider.ZAI_GLM
+        } else {
+            cloudProvider
         }
 
-    val activeModelId: String
-        get() {
-            val custom = customModelId.trim().ifEmpty {
-                customModelsByProvider[cloudProvider]?.trim().orEmpty()
-            }
-            if (custom.isEmpty() || looksLikeApiKey(custom)) return cloudProvider.defaultModel
-            return custom
+    fun apiKeyFor(provider: CloudProvider): String = when (provider) {
+        CloudProvider.OPENAI -> openAiApiKey.trim()
+        CloudProvider.GEMINI -> geminiApiKey.trim()
+        CloudProvider.ZAI_GLM -> glmApiKey.trim()
+        CloudProvider.OPENROUTER -> openRouterApiKey.trim()
+    }
+
+    fun resolvedModelFor(provider: CloudProvider): String {
+        val custom = if (provider == cloudProvider) {
+            customModelId.trim().ifEmpty { customModelsByProvider[provider]?.trim().orEmpty() }
+        } else {
+            customModelsByProvider[provider]?.trim().orEmpty()
         }
+        if (custom.isEmpty() || looksLikeApiKey(custom) || isRetiredGeminiModel(custom)) {
+            return provider.defaultModel
+        }
+        return custom
+    }
+
+    fun baseUrlFor(provider: CloudProvider): String = when {
+        provider == cloudProvider && customBaseUrl.trim().isNotEmpty() -> customBaseUrl.trim()
+        provider == CloudProvider.ZAI_GLM -> glmBaseUrl
+        else -> provider.defaultBaseUrl
+    }
+
+    val activeApiKey: String
+        get() = apiKeyFor(cloudProvider)
+
+    val activeModelId: String
+        get() = resolvedModelFor(cloudProvider)
 
     val customModelLooksLikeKey: Boolean
         get() = looksLikeApiKey(customModelId.trim())
@@ -277,6 +310,19 @@ class AgentConfigStore(context: Context) {
             loadedMaxSteps = 30
             autoHealed = true
         }
+        if (prefsVersion < 5) {
+            // Auto-migrate retired Gemini 2.5 Flash models (HTTP 404 for new accounts) -> default gemini-3.5-flash-lite
+            val savedGeminiModel = perProviderModels[CloudProvider.GEMINI].orEmpty()
+            if (isRetiredGeminiModel(savedGeminiModel)) {
+                perProviderModels[CloudProvider.GEMINI] = ""
+                if (provider == CloudProvider.GEMINI) loadedCustomModel = ""
+                autoHealed = true
+            }
+            if (provider == CloudProvider.GEMINI && isRetiredGeminiModel(loadedCustomModel)) {
+                loadedCustomModel = ""
+                autoHealed = true
+            }
+        }
 
         perProviderModels[provider] = loadedCustomModel
 
@@ -314,7 +360,10 @@ class AgentConfigStore(context: Context) {
             enablePrivacyRedaction = prefs.getBoolean("enable_privacy_redaction", true),
             enableGlidingCursor = prefs.getBoolean("enable_gliding_cursor", true),
             enableWakeWord = prefs.getBoolean("enable_wake_word", false),
-            autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true)
+            autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
+            enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
+            enableLiveAutonomousDelegation = prefs.getBoolean("enable_live_autonomous_delegation", true),
+            preferGlmForAutonomousBrain = prefs.getBoolean("prefer_glm_autonomous_brain", true)
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -322,7 +371,7 @@ class AgentConfigStore(context: Context) {
 
     private fun save(c: AgentConfig) {
         val editor = prefs.edit()
-            .putInt("prefs_version", 4)
+            .putInt("prefs_version", 5)
             .putString("cloud_provider", c.cloudProvider.name)
             .putString("openai_key", encryptCached("openai_key", c.openAiApiKey, prefs.getString("openai_key", "") ?: ""))
             .putString("gemini_key", encryptCached("gemini_key", c.geminiApiKey, prefs.getString("gemini_key", "") ?: ""))
@@ -354,12 +403,23 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_gliding_cursor", c.enableGlidingCursor)
             .putBoolean("enable_wake_word", c.enableWakeWord)
             .putBoolean("auto_volume_dip_live_v3", c.autoDuckMediaDuringLive)
+            .putBoolean("enable_shizuku_backend", c.enableShizukuBackend)
+            .putBoolean("enable_live_autonomous_delegation", c.enableLiveAutonomousDelegation)
+            .putBoolean("prefer_glm_autonomous_brain", c.preferGlmForAutonomousBrain)
         CloudProvider.entries.forEach { p ->
             val v = if (p == c.cloudProvider) c.customModelId else c.customModelsByProvider[p].orEmpty()
             editor.putString("custom_model_${p.name}", v)
         }
         editor.apply()
     }
+}
+
+fun isRetiredGeminiModel(model: String): Boolean {
+    val clean = model.trim().removePrefix("models/").lowercase()
+    return clean == "gemini-2.5-flash" ||
+        clean == "gemini-2.5-flash-lite" ||
+        clean == "gemini-2.0-flash" ||
+        clean == "gemini-2.0-flash-exp"
 }
 
 /**

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.config.AgentMode
+import com.skydive.fold.core.shizuku.ShizukuStatus
 import com.skydive.fold.service.SkydiveAccessibilityService
 import com.skydive.fold.ui.components.MinimalCard
 import com.skydive.fold.ui.components.PermissionRow
@@ -78,6 +79,7 @@ fun HomeScreen(
     val orbVisible by SkydiveAccessibilityService.isOverlayVisible.collectAsState()
     val handsFreeOn by SkydiveApp.instance.voiceController.handsFreeEnabled.collectAsState()
     val liveState by SkydiveApp.instance.liveEngine.state.collectAsState()
+    val shizukuStatus by SkydiveApp.instance.shizukuBridge.status.collectAsState()
 
     val effectivePermissions = permissions.copy(
         accessibilityGranted = accessibilityConnected
@@ -99,12 +101,15 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "Skydive Fold",
+                    text = "Skydive Fold 3.0",
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Asisten otonom 3-Tier · Zero-Clutter Orb",
+                    text = buildString {
+                        append("Dual-Engine Voice + Frontier Agent")
+                        if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku Turbo")
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = LocalSkydiveColors.current.textSecondary
                 )
@@ -293,10 +298,11 @@ private fun HeroControlCard(
                     Text(
                         text = buildString {
                             val tiers = buildList {
-                                if (liveReady) add("Gemini Live")
+                                if (liveReady) add("Voice Shell")
+                                if (hasCloudKey) add(SkydiveApp.instance.configStore.config.value.effectiveAutonomousProvider.displayName)
+                                if (SkydiveApp.instance.shizukuBridge.status.value == ShizukuStatus.READY) add("Shizuku Turbo")
                                 if (localFastEnabled) add("Fast-Path")
                                 if (localNpuEnabled) add("NPU 4B")
-                                if (hasCloudKey) add("Cloud")
                             }
                             append(if (tiers.isEmpty()) "Atur izin & mesin AI" else tiers.joinToString(" · "))
                         },

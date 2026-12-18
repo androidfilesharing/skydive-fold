@@ -66,7 +66,17 @@ enum class DeviceControlKind {
     HIDE_ORB,
     MOVE_ORB,
     BANKING_MODE,
-    QUICK_CALCULATE
+    QUICK_CALCULATE,
+    WIFI_ON,
+    WIFI_OFF,
+    BLUETOOTH_ON,
+    BLUETOOTH_OFF,
+    MOBILE_DATA_ON,
+    MOBILE_DATA_OFF,
+    DND_ON,
+    DND_OFF,
+    DARK_MODE_ON,
+    DARK_MODE_OFF
 }
 
 enum class AgentPhase {
@@ -186,8 +196,24 @@ sealed interface AgentAction {
         val submit: Boolean = false,
         val append: Boolean = false,
         val clearOnly: Boolean = false,
+        val xNorm: Int? = null,
+        val yNorm: Int? = null,
         override val label: String = if (clearOnly) "Hapus isi kolom" else "Ketik \"$text\"",
         override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class PressKey(
+        val keyName: String,
+        override val label: String = "Tombol $keyName"
+    ) : AgentAction
+
+    data class ScrollAndFind(
+        val query: String,
+        val direction: SwipeDirection = SwipeDirection.DOWN,
+        val maxScrolls: Int = 5,
+        val tapWhenFound: Boolean = true,
+        val pane: String = "full",
+        override val label: String = "Cari '$query'"
     ) : AgentAction
 
     data class Swipe(
@@ -233,7 +259,18 @@ sealed interface AgentAction {
 
     data class Wait(
         val durationMs: Long = 1000L,
+        val expectedText: String? = null,
         override val label: String = "Menunggu layar..."
+    ) : AgentAction
+
+    data class AskUser(
+        val question: String,
+        override val label: String = question
+    ) : AgentAction
+
+    data class UnknownAction(
+        val rawAction: String,
+        override val label: String = "Aksi tidak dikenal: $rawAction"
     ) : AgentAction
 
     data class RequestSecureHandoff(
@@ -306,8 +343,11 @@ data class LlmActionPayload(
     val thought: String = "",
     val action: String = "done",
     val som_id: Int? = null,
+    val target_text: String? = null,
     val x: Int? = null,
     val y: Int? = null,
+    val x1: Int? = null,
+    val y1: Int? = null,
     val x2: Int? = null,
     val y2: Int? = null,
     val duration_ms: Int? = null,
@@ -321,9 +361,13 @@ data class LlmActionPayload(
     val direction: String? = null,
     val amount: String? = null,
     val repeat: Int? = null,
+    val max_scrolls: Int? = null,
+    val tap_when_found: Boolean? = null,
     val pane: String? = null,
     val intent_kind: String? = null,
     val query: String? = null,
+    val message: String? = null,
+    val expected_text: String? = null,
     val key: String? = null,
     val control: String? = null,
     val value: Int? = null,
@@ -334,9 +378,18 @@ data class LlmActionPayload(
     val instruction: String? = null,
     val answer: String? = null,
     val sensitive: Boolean? = null,
+    val working_note: String? = null,
     val remember_fact: RememberFactPayload? = null,
+    val save_skill: SaveSkillPayload? = null,
     val learn_playbook: String? = null,
     val plan: List<PlanStep>? = null
+)
+
+@Serializable
+data class SaveSkillPayload(
+    val name: String = "",
+    val steps: String = "",
+    val trigger_phrases: String = ""
 )
 
 @Serializable

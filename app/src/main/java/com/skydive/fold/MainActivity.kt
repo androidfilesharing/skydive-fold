@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshDisplayMetrics()
         refreshPermissions()
+        SkydiveApp.instance.shizukuBridge.refreshAndAutoBind()
         val cfg = SkydiveApp.instance.configStore.config.value
         if (cfg.enableWakeWord &&
             !WakeWordForegroundService.isRunning.value &&

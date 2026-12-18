@@ -86,12 +86,13 @@ data class ScreenSnapshot(
     val isFlagSecureDetected: Boolean = false,
     val installedAppsHint: String = "",
     val visibleWindowPackages: List<String> = emptyList(),
-    val isKeyboardOpen: Boolean = false
+    val isKeyboardOpen: Boolean = false,
+    val visualPixelHash: String = ""
 ) {
     /**
-     * Compact structural fingerprint used by Loop Guard AND Real-Time Live Vision Streaming
+     * Compact structural + perceptual fingerprint used by Loop Guard AND Real-Time Live Vision
      * to detect ANY meaningful UI update — including newly arrived WhatsApp/Telegram messages
-     * at the BOTTOM of the chat list (hashes both top 20 and bottom 25 nodes + total node count!).
+     * AND pure-pixel canvas changes (IG Story filters, TikTok overlays, Maps, Games when nodes < 10!).
      */
     val stateFingerprint: String
         get() = buildString {
@@ -99,6 +100,11 @@ data class ScreenSnapshot(
             append('#')
             append(nodes.size)
             append('|')
+            if (nodes.size < 10 && visualPixelHash.isNotBlank()) {
+                append("px:")
+                append(visualPixelHash)
+                append('|')
+            }
             val head = nodes.take(20)
             head.forEach {
                 append(it.displayLabel.take(28))
