@@ -46,8 +46,8 @@ object LiveSpeechPolicy {
     private val verbalExpectationPatterns = listOf(
         Regex("\\?"),
         Regex("\\b(apa|apakah|berapa|siapa|kapan|dimana|di\\s+mana|kenapa|mengapa|bagaimana|gimana|mana)\\b"),
-        Regex("\\b(jelaskan|jelasin|ceritakan|ceritain|bacakan|bacain|baca|sebutkan|sebutin|kasih\\s+tahu|kasih\\s+tau|beri\\s+tahu|jawab)\\b"),
-        Regex("\\b(cek|periksa|status|hitung|bandingkan|rangkum|ringkas|terjemahkan|artinya|maksudnya|info|lihat|liat|liatin|harga|rekomendasi|saran|menurut\\s+kamu)\\b"),
+        Regex("\\b(jelaskan|jelasin|ceritakan|ceritain|bacakan|bacain|baca|sebutkan|sebutin|kasih\\s+tahu|kasih\\s+tau|beri\\s+tahu|jawab|laporkan)\\b"),
+        Regex("\\b(cek|mengecek|periksa|memeriksa|status|hitung|menghitung|bandingkan|membandingkan|rangkum|ringkas|ringkasan|laporan|audit|analisa|analisis|diagnosa|diagnostik|terjemahkan|artinya|maksudnya|info|lihat|melihat|liat|liatin|ukuran|kapasitas|persentase|kesehatan|harga|rekomendasi|saran|menurut\\s+kamu)\\b"),
         Regex("\\b(ada\\s+(?:\\S+\\s+){0,3}(?:gak|nggak|tidak|ga)|sudah\\s+belum|bisa\\s+(?:gak|nggak|ga))\\b"),
         Regex("\\b(halo|hallo|hello|hai|hi|makasih|terima\\s+kasih|thanks|kabar|siapa\\s+kamu)\\b")
     )
@@ -55,6 +55,7 @@ object LiveSpeechPolicy {
     private val errorOrQuestionSignals = listOf(
         "SENSITIVE_CONFIRMATION_REQUIRED",
         "TARGET_MOVED_OFFSCREEN",
+        "ACTION_INCOMPLETE:",
         "CONTINUE_CLOUD:",
         "tidak ditemukan",
         "tidak dikenal",

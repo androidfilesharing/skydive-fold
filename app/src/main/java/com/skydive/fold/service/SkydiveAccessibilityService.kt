@@ -2367,7 +2367,9 @@ class SkydiveAccessibilityService :
                 if (abort.shouldAbort) {
                     Log.w("SkydiveBatch", "Zero-Blindness Early Abort at step ${idx + 1}/${steps.size}: ${abort.reason}")
                     val doneSummary = completedLogs.joinToString("; ").ifBlank { "belum ada" }
-                    return "Batch berhenti aman di langkah ${idx + 1}/${steps.size} (${abort.reason}). Selesai: $doneSummary"
+                    val remainingSummary = steps.drop(idx).joinToString("; ") { it.label }
+                    return "ACTION_INCOMPLETE: Batch berhenti aman di langkah ${idx + 1}/${steps.size} karena layar berubah (${abort.reason}). " +
+                        "Sudah selesai: $doneSummary. BELUM SELESAI (WAJIB jalankan langkah tersisa ini sekarang pada layar baru di bawah): $remainingSummary"
                 }
             }
 
@@ -2657,6 +2659,39 @@ class SkydiveAccessibilityService :
 
     private suspend fun launchApp(packageName: String, appName: String): Pair<String, String?> {
         val pm = packageManager
+        val normName = appName.lowercase().trim()
+        // 1. Clean Root Settings Launch: prevents getting trapped in a leftover My Files / Device Care sub-activity
+        //    previously pushed onto com.android.settings's task stack!
+        if (packageName == "com.android.settings" || normName in setOf("pengaturan", "settings", "setelan")) {
+            return runCatching {
+                val rootSettings = Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                startActivity(rootSettings)
+                "Aplikasi dibuka" to "com.android.settings"
+            }.getOrElse { err ->
+                "Gagal membuka Pengaturan: ${err.message}" to null
+            }
+        }
+        // 2. Samsung One UI 8 Device Care (com.samsung.android.lool): launcher icon is hidden by default in One UI 8,
+        //    so launch ScoreBoardActivity directly via ACTION_DASHBOARD!
+        if (packageName == "com.samsung.android.lool" || normName in setOf("perawatan perangkat", "device care")) {
+            return runCatching {
+                val dcIntent = Intent("com.samsung.android.sm.ACTION_DASHBOARD").apply {
+                    setPackage("com.samsung.android.lool")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                if (dcIntent.resolveActivity(pm) != null) {
+                    startActivity(dcIntent)
+                } else {
+                    startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                "Aplikasi dibuka" to "com.samsung.android.lool"
+            }.getOrElse { err ->
+                "Gagal membuka Perawatan perangkat: ${err.message}" to null
+            }
+        }
+
         val direct = if (packageName.isNotBlank()) pm.getLaunchIntentForPackage(packageName) else null
         val intent = direct ?: findInstalledAppByLabel(appName)
         if (intent == null) return "Aplikasi \"$appName\" tidak terpasang" to null
@@ -2764,11 +2799,9 @@ class SkydiveAccessibilityService :
                     Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
                 }
                 DeepIntentKind.SETTINGS_PAGE -> {
-                    val act = action.queryOrUri.trim()
-                    if (!act.startsWith("android.settings.") && !act.startsWith("android.provider.Settings")) {
-                        return "Gagal jalankan intent: action settings tidak diizinkan"
-                    }
-                    Intent(act)
+                    val resolvedSettingsIntent = resolveSafeSettingsIntent(action.queryOrUri.trim())
+                        ?: return "Gagal jalankan intent: halaman pengaturan '${action.queryOrUri}' tidak dikenal"
+                    resolvedSettingsIntent
                 }
                 DeepIntentKind.WHATSAPP_CHAT -> {
                     val waUri = action.queryOrUri.trim()
@@ -2792,6 +2825,68 @@ class SkydiveAccessibilityService :
                 }
             }
         }.getOrElse { e -> "Gagal jalankan intent: ${e.message}" }
+    }
+
+    private fun resolveSafeSettingsIntent(raw: String): Intent? {
+        if (raw.isBlank()) return Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val key = raw.lowercase().trim()
+            .removePrefix("android.provider.settings.")
+            .removePrefix("settings.")
+            .removePrefix("action_")
+            .replace('-', '_')
+            .replace(' ', '_')
+
+        val samsungAction: String? = when (key) {
+            "device_care", "perawatan_perangkat", "optimasi", "optimize" -> "com.samsung.android.sm.ACTION_DASHBOARD"
+            "ram", "memory", "memori" -> "com.samsung.android.sm.ACTION_RAM"
+            "ram_plus" -> "com.samsung.android.sm.ACTION_RAM_PLUS_ACTIVITY"
+            "battery", "baterai" -> "com.samsung.android.sm.ACTION_BATTERY"
+            "battery_protection", "perlindungan_baterai" -> "com.samsung.android.sm.ACTION_BATTERY_PROTECTION"
+            "auto_care", "optimasi_otomatis" -> "com.samsung.android.sm.ACTION_START_AUTO_CARE_ACTIVITY"
+            else -> null
+        }
+        if (samsungAction != null) {
+            val smIntent = Intent(samsungAction).setPackage("com.samsung.android.lool")
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (smIntent.resolveActivity(packageManager) != null) return smIntent
+        }
+
+        val stdAction: String? = when {
+            raw.startsWith("android.settings.") -> raw
+            key in setOf("settings", "pengaturan", "setelan", "main") -> Settings.ACTION_SETTINGS
+            key in setOf("storage", "internal_storage", "internal_storage_settings", "penyimpanan") -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            key in setOf("battery", "baterai", "power_usage_summary") -> Intent.ACTION_POWER_USAGE_SUMMARY
+            key in setOf("display", "display_settings", "tampilan", "layar") -> Settings.ACTION_DISPLAY_SETTINGS
+            key in setOf("apps", "application_settings", "manage_all_applications_settings", "aplikasi") -> Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS
+            key in setOf("sound", "sound_settings", "suara") -> Settings.ACTION_SOUND_SETTINGS
+            key in setOf("wifi", "wifi_settings") -> Settings.ACTION_WIFI_SETTINGS
+            key in setOf("bluetooth", "bluetooth_settings") -> Settings.ACTION_BLUETOOTH_SETTINGS
+            key in setOf("location", "location_source_settings", "lokasi") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            key in setOf("accessibility", "accessibility_settings", "aksesibilitas") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            key in setOf("security", "security_settings", "keamanan") -> Settings.ACTION_SECURITY_SETTINGS
+            key in setOf("notifications", "all_apps_notification_settings", "notifikasi") -> "android.settings.ALL_APPS_NOTIFICATION_SETTINGS"
+            key in setOf("developer", "application_development_settings", "opsi_pengembang") -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            key in setOf("date", "date_settings", "tanggal") -> Settings.ACTION_DATE_SETTINGS
+            key in setOf("dnd", "zen_mode_settings", "jangan_ganggu") -> "android.settings.ZEN_MODE_SETTINGS"
+            key in setOf("hotspot", "tether_settings") -> "android.settings.TETHER_SETTINGS"
+            else -> null
+        }
+        return stdAction?.let { act ->
+            val base = Intent(act).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (act == Settings.ACTION_INTERNAL_STORAGE_SETTINGS) {
+                val myFilesStorage = Intent(act).setPackage("com.sec.android.app.myfiles")
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val settingsStorage = Intent(act).setPackage("com.android.settings")
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                when {
+                    myFilesStorage.resolveActivity(packageManager) != null -> myFilesStorage
+                    settingsStorage.resolveActivity(packageManager) != null -> settingsStorage
+                    else -> base
+                }
+            } else {
+                base
+            }
+        }
     }
 
     companion object {

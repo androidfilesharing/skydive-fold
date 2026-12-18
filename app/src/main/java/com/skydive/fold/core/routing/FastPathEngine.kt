@@ -131,6 +131,9 @@ object FastPathEngine {
         "my files" to ("com.sec.android.app.myfiles" to "File Saya"),
         "file saya" to ("com.sec.android.app.myfiles" to "File Saya"),
         "berkas" to ("com.sec.android.app.myfiles" to "File Saya"),
+        "perawatan perangkat" to ("com.samsung.android.lool" to "Perawatan perangkat"),
+        "device care" to ("com.samsung.android.lool" to "Perawatan perangkat"),
+        "samsung members" to ("com.samsung.android.voc" to "Samsung Members"),
         "rekam suara" to ("com.sec.android.app.voicenote" to "Perekam Suara"),
         "voice recorder" to ("com.sec.android.app.voicenote" to "Perekam Suara")
     )

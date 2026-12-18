@@ -88,7 +88,7 @@ Return exactly ONE JSON object:
   "tap_when_found": true,
   "pane": "full" | "left" | "right",
   "intent_kind": "youtube_search" | "spotify_search" | "shopee_search" | "tokopedia_search" | "maps_navigate" | "maps_search" | "whatsapp_chat" | "play_store_search" | "web_search" | "open_url" | "settings_page",
-  "query": "search query, destination, URL, settings action, or phone number for deep_action / scroll_and_find",
+  "query": "search query, destination, URL, phone number, or settings_page target (device_care, ram, storage, battery, battery_protection, display, apps, accessibility, sound, wifi, bluetooth, location, security, notifications)",
   "message": "optional pre-filled WhatsApp message for whatsapp_chat",
   "expected_text": "optional text to wait for when action=wait",
   "key": "back" | "home" | "recents" | "notifications" | "quick_settings" | "enter" | "del" | "tab" | "escape" | "search" | "select_all" | "copy" | "paste" | "cut",

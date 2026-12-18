@@ -102,6 +102,11 @@ data class ScreenSnapshot(
             val head = nodes.take(20)
             head.forEach {
                 append(it.displayLabel.take(28))
+                if (it.isEditable || it.displayLabel.length > 28) {
+                    append('#')
+                    append(it.displayLabel.length)
+                    append(it.displayLabel.takeLast(14))
+                }
                 append(':')
                 append(it.boundsNorm.centerX / 25)
                 append(',')

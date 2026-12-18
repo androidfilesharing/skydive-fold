@@ -1523,6 +1523,7 @@ class GeminiLiveEngine(
                 }
                 synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
                 val newerUserTurnAlreadyStarted = userTurnEpoch > activeModelTurnEpoch
+                val hadPendingPostToolChain = awaitingPostToolReply
                 if (pendingForeignRetryActive) {
                     pendingForeignRetryActive = false
                     awaitingPostToolReply = true
@@ -1531,6 +1532,11 @@ class GeminiLiveEngine(
                     if (!isExecutingTool && !newerUserTurnAlreadyStarted) {
                         hasAuthorizedUserTurn = false
                         lastTurnResetAtMs = now
+                        // If this turn executed a tool AND spoke long mid-task narration (>5s), preserve a brief
+                        // 4.5s post-turn continuation grace so the immediate next step in a multi-step chain isn't cut off!
+                        if (hadPendingPostToolChain && postToolContinuationUntilMs > 0L) {
+                            postToolContinuationUntilMs = maxOf(postToolContinuationUntilMs, now + 4_500L)
+                        }
                     }
                 }
                 suppressPostToolAudio = false
@@ -1726,9 +1732,9 @@ class GeminiLiveEngine(
                     "Scope closed immediately (pureOpen=$pureOpenScopeCompleted, blocked=$blockedUnrequestedAction) for turn='$lastUserTurnText'"
                 )
             } else {
-                // Protect Step 2..N tool calls (e.g. run_action_batch right after open_app) from late pre-tool speech turnComplete!
+                // Protect Step 2..N tool calls (even across 7–12s mid-task voice narration) from late turnComplete!
                 if (!hasDelegatedStart) {
-                    postToolContinuationUntilMs = System.currentTimeMillis() + 5_000L
+                    postToolContinuationUntilMs = System.currentTimeMillis() + 14_000L
                 }
                 val didBackStep = executedTools.any { it.first == "system_key" }
                 val userWasCorrecting = Regex("\\b(salah|keliru|bukan|ulang|kembali|balik|koreksi)\\b")
@@ -2345,6 +2351,7 @@ class GeminiLiveEngine(
                         val url = if (rawQuery.startsWith("http://") || rawQuery.startsWith("https://")) rawQuery else "https://$rawQuery"
                         DeepIntentKind.WEB_URL to url
                     }
+                    "settings_page" -> DeepIntentKind.SETTINGS_PAGE to rawQuery.ifBlank { "settings" }
                     "whatsapp_chat" -> {
                         val digits = rawQuery.filter { it.isDigit() }.let { d ->
                             if (d.startsWith("0")) "62" + d.drop(1) else d
@@ -2358,10 +2365,11 @@ class GeminiLiveEngine(
                     }
                     else -> null
                 }
-                if (resolved == null || rawQuery.isBlank()) {
+                if (resolved == null || (rawQuery.isBlank() && resolved.first != DeepIntentKind.SETTINGS_PAGE)) {
                     return "deep_action tidak valid (intent_kind='$kindStr', query='$rawQuery')."
                 }
-                if (includeTranscriptionInSetup &&
+                if (resolved.first != DeepIntentKind.SETTINGS_PAGE &&
+                    includeTranscriptionInSetup &&
                     !LiveSpeechPolicy.isTypeOrSearchAuthorized(
                         userUtterance = lastUserTurnText,
                         textOrQuery = rawQuery,
@@ -2827,21 +2835,27 @@ class GeminiLiveEngine(
      */
     private suspend fun waitUntilUiSettles(
         executor: DeviceExecutorBridge,
-        minDelayMs: Long = 180L,
-        maxDelayMs: Long = 460L
+        minDelayMs: Long = 200L,
+        maxDelayMs: Long = 720L
     ) {
         delay(minDelayMs)
-        val deadline = System.currentTimeMillis() + (maxDelayMs - minDelayMs).coerceAtLeast(80L)
-        var prevFp = runCatching {
-            executor.captureSnapshot(includeScreenshot = false, forceFresh = false).stateFingerprint
-        }.getOrDefault("")
+        val deadline = System.currentTimeMillis() + (maxDelayMs - minDelayMs).coerceAtLeast(100L)
+        var prevSnap = runCatching {
+            executor.captureSnapshot(includeScreenshot = false, forceFresh = true)
+        }.getOrNull()
         while (System.currentTimeMillis() < deadline) {
-            delay(80L)
-            val curFp = runCatching {
-                executor.captureSnapshot(includeScreenshot = false, forceFresh = false).stateFingerprint
-            }.getOrDefault("")
-            if (curFp.isNotBlank() && curFp == prevFp) return
-            prevFp = curFp
+            delay(85L)
+            val curSnap = runCatching {
+                executor.captureSnapshot(includeScreenshot = false, forceFresh = true)
+            }.getOrNull()
+            // Never declare UI "settled" while nodes are still empty mid-Activity/Fragment transition!
+            if (curSnap != null && prevSnap != null &&
+                curSnap.nodes.isNotEmpty() &&
+                curSnap.structuralFingerprint == prevSnap.structuralFingerprint
+            ) {
+                return
+            }
+            prevSnap = curSnap
         }
     }
 
@@ -3770,8 +3784,8 @@ class GeminiLiveEngine(
         val delegationRule = if (autonomousEnabled) {
             """
 1. **DUAL-ENGINE ARCHITECTURE (YOUR #1 SUPERPOWER — USE IT SMARTLY!):**
-   - **YOU (Voice Shell):** Handle natural conversation, visual Q&A (`inspect_screen`), and **instant 1-step actions** directly (`open_app` alone, `device_control` volume/torch/wifi/bt/brightness/alarm, single `swipe_screen`, `system_key`, `pinch_zoom`, `guide_highlight`, or 1 obvious tap already visible on screen).
-   - **AUTONOMOUS FRONTIER AGENT (`delegate_autonomous_task` powered by $autonomousBrainName + 1080px HD Vision + Self-Verification):** For ANY **multi-step, cross-app, creative, search-compare-act, messaging, posting, shopping, or complex navigation goal** (e.g. "bikin IG Story dari foto terakhir kasih filter keren", "cari barang termurah rating >4.8 di Shopee lalu bandingin ongkirnya", "balas chat WA Dafa bilang aku telat 10 menit", "posting di X tentang...", "cari dan putar lagu..."), IMMEDIATELY call `delegate_autonomous_task(goal, app_hint)` instead of trying to tap 6 steps slowly yourself!
+   - **YOU (Voice Shell):** Handle natural conversation, visual Q&A (`inspect_screen`), and **instant 1–2 step actions** directly (`open_app` alone, `device_control` volume/torch/wifi/bt/brightness/alarm/get_storage/get_battery, `deep_action` including `settings_page` (`device_care`, `ram`, `storage`, `battery`, `display`, `apps`), single `swipe_screen`, `system_key`, `pinch_zoom`, `guide_highlight`, or 1 obvious tap already visible on screen).
+   - **AUTONOMOUS FRONTIER AGENT (`delegate_autonomous_task` powered by $autonomousBrainName + 1080px HD Vision + Self-Verification):** For ANY **3+ step, multi-menu, or cross-app workflow** — including **smartphone optimization & troubleshooting** ("perbaiki fitur Panel Edge yang hilang", "bersihkan RAM & cek sampah di Perawatan perangkat", "cari aplikasi/file lama tidak terpakai di File Saya lalu catat di Samsung Notes", "cek perlindungan baterai & batas latar belakang"), **creative tasks** (IG Story), **shopping/price comparisons**, **messaging**, or **route research** — IMMEDIATELY call `delegate_autonomous_task(goal, app_hint)` instead of clicking 6–9 steps slowly yourself!
    - While the Autonomous Agent runs, you stay live on voice! If the user gives a mid-flight correction ("pilih yang warna hitam aja"), call `steer_autonomous_task(instruction)`. If they ask "udah sampai mana?", call `get_autonomous_status()`. If they say cancel/stop, call `cancel_autonomous_task()`.
             """.trimIndent()
         } else {
@@ -3840,7 +3854,7 @@ $delegationRule
                                     add(
                                         decl(
                                             "delegate_autonomous_task",
-                                            "Delegate ANY multi-step, cross-app, creative, search-compare-act, messaging, shopping, or complex phone workflow to the Frontier Autonomous GUI Agent (1080px HD vision + pixel/SoM dual grounding + self-verification). Runs asynchronously so you stay live on voice for steering & barge-in!",
+                                            "Delegate ANY 3+ step, multi-menu, or cross-app workflow — including smartphone optimization (Device Care RAM/Storage cleanup, finding unused apps/large files in My Files, fixing missing Settings features, Battery audits), note-writing reports, creative editors, shopping comparisons, messaging, or navigation — to the Frontier Autonomous GUI Agent (1080px HD vision + SoM/pixel dual grounding + self-verification). Runs asynchronously so you stay live on voice!",
                                             props = mapOf(
                                                 "goal" to ("STRING" to "Complete, crystal-clear description of the exact user goal including all constraints, messages, filters, or items"),
                                                 "app_hint" to ("STRING" to "Optional target app name if clear (e.g. 'Instagram', 'Shopee', 'WhatsApp', 'YouTube')"),
@@ -4037,10 +4051,10 @@ $delegationRule
                                 add(
                                     decl(
                                         "deep_action",
-                                        "1-step instant deep-link launcher directly to search results (YouTube, Spotify, Shopee, Tokopedia, Play Store, Web), Maps routes, URLs, or WhatsApp chat!",
+                                        "1-step instant deep-link launcher directly to search results (YouTube, Spotify, Shopee, Tokopedia, Play Store, Web), Maps routes, URLs, WhatsApp chat, or Android/One UI system optimization & settings pages (settings_page)!",
                                         props = mapOf(
-                                            "intent_kind" to ("STRING" to "youtube_search, spotify_search, shopee_search, tokopedia_search, maps_navigate, maps_search, whatsapp_chat, play_store_search, web_search, or open_url"),
-                                            "query" to ("STRING" to "Search query, destination, URL, or phone number (for whatsapp_chat)"),
+                                            "intent_kind" to ("STRING" to "youtube_search, spotify_search, shopee_search, tokopedia_search, maps_navigate, maps_search, whatsapp_chat, play_store_search, web_search, open_url, or settings_page"),
+                                            "query" to ("STRING" to "Search query, destination, URL, phone number (whatsapp_chat), or settings_page target (device_care, ram, storage, battery, battery_protection, display, apps, accessibility, sound, wifi, bluetooth, location, security, notifications)"),
                                             "message" to ("STRING" to "Optional prefilled message text for whatsapp_chat")
                                         ),
                                         required = listOf("intent_kind", "query")
