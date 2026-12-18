@@ -416,11 +416,16 @@ object LiveTargetLockOn {
         return false
     }
 
+    private fun normalizeLabelText(raw: String): String =
+        raw.replace(Regex("[\\u00A0\\u202F\\u2009\\u2007\\s]+"), " ").trim()
+
     fun resolveBeforeTouch(origNode: UiNode, liveSnapshot: ScreenSnapshot): LockResult {
         if (liveSnapshot.nodes.isEmpty()) {
             return LockResult.Locked(origNode, shiftedPx = 0)
         }
-        val origLabel = origNode.displayLabel.trim()
+        val origLabel = normalizeLabelText(origNode.displayLabel)
+        val origTextNorm = normalizeLabelText(origNode.text)
+        val origDescNorm = normalizeLabelText(origNode.contentDescription)
         val origCx = origNode.boundsPx.centerX
         val origCy = origNode.boundsPx.centerY
         val hasMeaningfulLabel = origLabel.isNotBlank() &&
@@ -428,11 +433,11 @@ object LiveTargetLockOn {
             !origLabel.equals(origNode.viewId.substringAfterLast('/'), ignoreCase = true)
 
         if (hasMeaningfulLabel) {
-            // Pass 1: Full-screen exact match on displayLabel / text / contentDescription (pick closest to original)
+            // Pass 1: Full-screen exact match on normalized label/text/desc (handles Android \u202F thin-spaces in "7.35 PM"!)
             val exactMatches = liveSnapshot.nodes.filter { live ->
-                live.displayLabel.equals(origLabel, ignoreCase = true) ||
-                    (origNode.text.isNotBlank() && live.text.equals(origNode.text, ignoreCase = true)) ||
-                    (origNode.contentDescription.isNotBlank() && live.contentDescription.equals(origNode.contentDescription, ignoreCase = true))
+                normalizeLabelText(live.displayLabel).equals(origLabel, ignoreCase = true) ||
+                    (origTextNorm.isNotBlank() && normalizeLabelText(live.text).equals(origTextNorm, ignoreCase = true)) ||
+                    (origDescNorm.isNotBlank() && normalizeLabelText(live.contentDescription).equals(origDescNorm, ignoreCase = true))
             }
             if (exactMatches.isNotEmpty()) {
                 val best = exactMatches.minBy { distancePx(it, origCx, origCy) }

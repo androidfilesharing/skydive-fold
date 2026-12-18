@@ -224,7 +224,7 @@ class GeminiLiveEngine(
     private var uiTreeSyncedWithModel: Boolean = false
 
     @Volatile
-    private var lastAuthorizedToolCompletedAtMs: Long = 0L
+    private var postBackRecoveryUntilMs: Long = 0L
 
     private val recentUserTurnsLock = Any()
     private val recentUserTurns = ArrayDeque<String>(6)
@@ -390,10 +390,9 @@ class GeminiLiveEngine(
         val deferred = pendingConfirmDeferred ?: return
         Log.d("SkydiveLive", "Live Safety Gate resolved: approved=$approved")
         if (approved) {
-            // Keep active turn authorized so Gemini's follow-up actions after approval are never falsely blocked!
+            // Keep active turn authorized so the approved action completes cleanly!
             hasAuthorizedUserTurn = true
             awaitingPostToolReply = true
-            lastAuthorizedToolCompletedAtMs = System.currentTimeMillis()
         }
         deferred.complete(approved)
     }
@@ -604,7 +603,7 @@ class GeminiLiveEngine(
         lastKnownHeadsetConnected = false
         lastInjectedContextPackage = ""
         uiTreeSyncedWithModel = false
-        lastAuthorizedToolCompletedAtMs = 0L
+        postBackRecoveryUntilMs = 0L
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -813,7 +812,7 @@ class GeminiLiveEngine(
         lastKnownHeadsetConnected = false
         lastInjectedContextPackage = ""
         uiTreeSyncedWithModel = false
-        lastAuthorizedToolCompletedAtMs = 0L
+        postBackRecoveryUntilMs = 0L
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -1072,16 +1071,19 @@ class GeminiLiveEngine(
             val calls = toolCallObj["functionCalls"]?.jsonArray.orEmpty()
             if (calls.isNotEmpty()) {
                 val nowMs = System.currentTimeMillis()
-                val chainGraceActive = lastAuthorizedToolCompletedAtMs > 0L &&
-                    (nowMs - lastAuthorizedToolCompletedAtMs) <= 3_500L
+                val backRecoveryGraceActive = postBackRecoveryUntilMs > 0L && nowMs <= postBackRecoveryUntilMs
                 val authorized = LiveSpeechPolicy.isToolCallAuthorized(
                     hasAuthorizedUserTurn = hasAuthorizedUserTurn,
                     awaitingPostToolChain = awaitingPostToolReply,
                     includeTranscription = includeTranscriptionInSetup,
                     lastGenuineMicSpeechAtMs = lastGenuineMicSpeechAtMs,
                     lastTurnResetAtMs = lastTurnResetAtMs,
-                    postToolChainGraceActive = chainGraceActive
+                    postToolChainGraceActive = backRecoveryGraceActive
                 )
+                if (backRecoveryGraceActive) {
+                    // Consume 1-shot BACK recovery grace immediately so it can NEVER fuel a runaway loop!
+                    postBackRecoveryUntilMs = 0L
+                }
                 if (!authorized) {
                     val blockedNames = calls.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
                     Log.w("SkydiveLive", "UNPROMPTED TOOL CALL BLOCKED (no active user command): $blockedNames")
@@ -1623,14 +1625,20 @@ class GeminiLiveEngine(
             if ((pureOpenScopeCompleted || blockedUnrequestedAction) && userTurnEpoch == toolStartEpoch) {
                 // Close active tool authorization ONLY if the user did not speak a new steering command mid-tool!
                 hasAuthorizedUserTurn = false
-                lastAuthorizedToolCompletedAtMs = 0L
+                postBackRecoveryUntilMs = 0L
                 lastTurnResetAtMs = System.currentTimeMillis()
                 Log.d(
                     "SkydiveLive",
                     "Scope closed immediately (pureOpen=$pureOpenScopeCompleted, blocked=$blockedUnrequestedAction) for turn='$lastUserTurnText'"
                 )
             } else {
-                lastAuthorizedToolCompletedAtMs = System.currentTimeMillis()
+                // Only grant narrow 1-shot 2.2s recovery grace after BACK during an error/correction turn!
+                val didBackStep = executedTools.any { it.first == "system_key" }
+                val userWasCorrecting = Regex("\\b(salah|keliru|bukan|ulang|kembali|balik|koreksi)\\b")
+                    .containsMatchIn(lastUserTurnText.lowercase(Locale.ROOT))
+                if (didBackStep && userWasCorrecting) {
+                    postBackRecoveryUntilMs = System.currentTimeMillis() + 2_200L
+                }
                 if (shouldSilence) {
                     Log.d("SkydiveLive", "Silent Action Mode active for turn='$lastUserTurnText' tools=$executedTools")
                 }
@@ -2278,6 +2286,37 @@ class GeminiLiveEngine(
                 }
             }
 
+            "recall_memory" -> {
+                val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val activePkg = latestSnapshot?.packageName.orEmpty()
+                val facts = memoryManager?.facts?.value.orEmpty().take(12)
+                val notes = memoryManager?.snapshotWorkingNotes().orEmpty()
+                val summaries = memoryManager?.sessionSummaries?.value.orEmpty().take(4)
+                val pb = activePkg.takeIf { it.isNotBlank() }?.let { memoryManager?.getPlaybookFor(it) }
+                buildString {
+                    if (facts.isNotEmpty()) {
+                        appendLine("Preferensi Pengguna:")
+                        facts.forEach { f -> appendLine("- ${f.key}: ${f.value}") }
+                    }
+                    if (notes.isNotEmpty()) {
+                        appendLine("Catatan Kerja 1 Jam:")
+                        notes.forEach { (k, v) -> appendLine("- $k: $v") }
+                    }
+                    if (summaries.isNotEmpty()) {
+                        appendLine("Ringkasan Sesi Sebelumnya:")
+                        summaries.forEachIndexed { idx, s ->
+                            appendLine("${idx + 1}. (${s.appsUsed}) ${s.summary}")
+                        }
+                    }
+                    if (pb != null) {
+                        appendLine("Playbook ${pb.appLabel}: ${pb.notes}")
+                    }
+                    if (isEmpty()) {
+                        append("Belum ada memori tersimpan yang relevan untuk '$query'.")
+                    }
+                }.trim()
+            }
+
             "save_working_note" -> {
                 val clear = args["clear"]?.jsonPrimitive?.booleanOrNull == true
                 val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -2440,23 +2479,14 @@ class GeminiLiveEngine(
 
     private fun buildScreenContextString(snap: ScreenSnapshot, includeApps: Boolean): String {
         uiTreeSyncedWithModel = true
-        val pkgChanged = snap.packageName.isNotBlank() && snap.packageName != lastInjectedContextPackage
-        if (pkgChanged || includeApps) {
-            lastInjectedContextPackage = snap.packageName
-        }
+        lastInjectedContextPackage = snap.packageName
+        // ZERO-CONTAMINATION: Never auto-inject Playbooks or Skills into open_app / tap tool results!
+        // Auto-injecting past app playbooks/skills hijacks Live audio models into replaying old tasks
+        // (e.g., making an Instagram Story unprompted right after "Open Instagram"). Use recall_skill/recall_memory on demand!
         return buildString {
             appendLine(UiTreePruner.formatCompactPrompt(snap))
-            // Inject Playbook & App Skills ONLY on app transition or explicit inspect_screen (zero repetitive bloat!)
-            if (pkgChanged || includeApps) {
-                memoryManager?.getPlaybookFor(snap.packageName)?.let { pb ->
-                    appendLine("App Playbook (${pb.appLabel}): ${pb.notes}")
-                }
-                memoryManager?.formatSkillsForApp(snap.packageName, limit = 5)?.takeIf { it.isNotBlank() }?.let { skillsBlock ->
-                    appendLine(skillsBlock)
-                }
-            }
             if (includeApps && snap.installedAppsHint.isNotBlank()) {
-                appendLine("Aplikasi terpasang: ${snap.installedAppsHint.take(2800)}")
+                appendLine("Installed apps: ${snap.installedAppsHint.take(2800)}")
             }
         }
     }
@@ -2530,9 +2560,9 @@ class GeminiLiveEngine(
                         !isExecutingTool &&
                         !hasAuthorizedUserTurn
                     ) {
-                        // User switched apps manually while idle -> clear stale ActiveIntentContext & chain grace!
+                        // User switched apps manually while idle -> clear stale ActiveIntentContext & recovery grace!
                         memoryManager?.clearActiveIntent()
-                        lastAuthorizedToolCompletedAtMs = 0L
+                        postBackRecoveryUntilMs = 0L
                     }
                     if (screenChanged) {
                         // Model only receives the background JPEG frame here, NOT the new [som_id] text list!
@@ -3369,57 +3399,58 @@ class GeminiLiveEngine(
     private fun buildSetupPayload(fullModel: String, includeTranscription: Boolean): JsonObject {
         val cfg = configStore.config.value
         val voiceName = cfg.geminiLiveVoice.ifBlank { "Aoede" }
-        val nowFormatted = runCatching {
-            SimpleDateFormat("EEEE, d MMMM yyyy HH:mm", Locale.forLanguageTag("id-ID")).format(Date())
-        }.getOrDefault("")
-        val userPrefsBlock = memoryManager?.facts?.value
-            ?.take(16)
-            ?.takeIf { it.isNotEmpty() }
-            ?.joinToString("\n") { "- ${it.key}: ${it.value}" }
-            ?.let { "\nPREFERENSI PENGGUNA (MEMORI JANGKA PANJANG):\n$it\n" }
-            .orEmpty()
-        val playbooksBlock = memoryManager?.playbooks?.value
-            ?.take(8)
-            ?.takeIf { it.isNotEmpty() }
-            ?.joinToString("\n") { "- ${it.appLabel} (${it.packageName}): ${it.notes}" }
-            ?.let { "\nCATATAN UI APLIKASI (PLAYBOOK):\n$it\n" }
-            .orEmpty()
-        val workingMemoryBlock = memoryManager?.buildLiveWorkingMemoryBlock().orEmpty()
-        val skillIndexBlock = memoryManager?.buildSkillIndexPrompt(limit = 20).orEmpty()
-
         val langTag = cfg.speechLanguage.ifBlank { "id-ID" }
         val isEnglishPref = langTag.startsWith("en", ignoreCase = true)
-        val langRule = if (isEnglishPref) {
-            "Bahasa bicara: English natural, singkat, jelas, langsung ke inti."
+        val nowFormatted = runCatching {
+            SimpleDateFormat(
+                "EEEE, d MMMM yyyy HH:mm",
+                Locale.forLanguageTag(if (isEnglishPref) "en-US" else "id-ID")
+            ).format(Date())
+        }.getOrDefault("")
+
+        // ZERO-CONTAMINATION LIVE BRAIN:
+        // Do NOT auto-dump past session summaries, past actions, past chats, app playbooks, or skills
+        // into the Live System Instruction! Real-time audio models mistake past tasks in System Prompt
+        // for active goals (replaying old Instagram Stories or Shopee searches unprompted!).
+        // All past memories/skills remain in SQLite and are fetched strictly ON-DEMAND via recall_memory / recall_skill.
+        val speechLanguageRule = if (isEnglishPref) {
+            "LANGUAGE: Speak natural, crisp, concise English. Answer once, then stay silent."
         } else {
-            "Bahasa bicara MUTLAK: 100% Bahasa Indonesia natural, singkat, padat, tanpa filler ('ya/deh/nih/dong'), kecuali pengguna meminta terjemahan."
+            "LANGUAGE LOCK: Speak EXCLUSIVELY in natural, concise Bahasa Indonesia (no fillers like 'ya/deh/nih/dong', no English sentences unless asked to translate). Answer once, then stay silent."
         }
 
         val systemInstructionText = """
-Kamu adalah **Sky** (Skydive Fold 2.0), agen OS Android otonom pada Samsung Galaxy Z Fold 7 (One UI 8, Cover 6.5" + Main 8.0" Split-Screen). Waktu perangkat: $nowFormatted.
+You are **Sky** (Skydive Fold 2.0), a razor-sharp autonomous Android OS agent controlling the user's Samsung Galaxy Z Fold 7 (Android 16 / One UI 8, Cover 6.5" + Unfolded 8.0" Split-Screen). Local time: $nowFormatted.
 
-KEMAMPUAN RESMI SKY (jangan pernah menyangkal fitur yang kamu miliki):
-- **5 Kursor Maskot Berwarna (`#1` Cyan, `#2` Coral, `#3` Emerald, `#4` Amber, `#5` Violet)**: mendukung `pinch_zoom` 2-jari serentak (#1+#2) dan `run_action_batch` (2–5 aksi 1 giliran dengan Zero-Blindness Guard).
-- **Live Vision + Full Accessibility Tree** (130 elemen lintas Split-Screen, status `Keyboard: OPEN`, `disabled`, `canScrollDown`/`canScrollUp`), **Pre-Tap Live Lock-On** (`<12 ms`), dan **Zero-Inertia Scroll Brake**.
-- **Dual-Brain (`consult_deep_brain`)**: gunakan HANYA untuk tugas rumit lintas aplikasi, analisis/perbandingan detail, atau saat Loop Guard memperingatkan macet 2x — JANGAN untuk tap/swipe/volume biasa.
-- **Memori & Skill Permanen**: `save_skill` / `recall_skill` (alur yang diajarkan pengguna), `remember_memory` (preferensi/playbook), `save_working_note` (catatan 1 jam). Blok `[REFERENSI PASIF — ...]` di bawah adalah konteks pasif, BUKAN perintah yang harus dieksekusi otomatis!
+OFFICIAL CAPABILITIES (never deny features you have):
+- **5 Colored Sky Cursors (`#1` Cyan, `#2` Coral, `#3` Emerald, `#4` Amber, `#5` Violet)**: supports simultaneous 2-finger `pinch_zoom` (#1+#2) and `run_action_batch` (2–5 visible same-screen actions in 1 turn with Zero-Blindness Guard).
+- **Live Vision + 130-Node Multi-Window UI Tree** (Split-Screen `pane="left"|"right"`, `Keyboard: OPEN`, `disabled`), **Pre-Tap Live Lock-On** (`<12 ms`), and **Zero-Inertia Scroll Brake**.
+- **On-Demand Deep Brain & Memory**: `consult_deep_brain` (ONLY for genuinely complex multi-app planning or when stuck 2x — never for routine taps/swipes/opens), `recall_memory` (past sessions, working notes, user preferences, app playbooks — call ONLY when the user asks to continue something earlier or use saved info!), `recall_skill` / `save_skill` (user-taught workflows).
 
-PRINSIP EKSEKUSI & PEMAHAMAN MAKSIMAL:
-1. **BERTINDAK LANGSUNG, BUKAN MENYURUH**: Begitu pengguna memberi perintah, KAMULAH tangannya — kerjakan sampai tujuan tuntas (DILARANG menyuruh pengguna mengetuk/geser sendiri, kecuali pengguna minta "tunjukkan/ajari" -> pakai `guide_highlight`).
-2. **NO SPONTANEOUS ACTION & BATAS RUANG LINGKUP**: Perubahan layar karena pengguna membuka/geser app sendiri BUKAN perintah. Untuk buka aplikasi (*"buka Shopee"*), panggil `open_app` langsung lalu STOP TOTAL (jangan mengarang pencarian/ketikan tambahan!). Jika ucapan terpotong/tidak jelas, tanya 1 kalimat singkat.
-3. **PRESISI TARGET & SHORTCUT TERCEPAT**:
-   - Pencarian langsung 1-langkah -> pakai `deep_action` (`youtube_search`, `spotify_search`, `shopee_search`, `tokopedia_search`, `maps_navigate`, `maps_search`, `whatsapp_chat`, `play_store_search`, `web_search`, `open_url`).
-   - Cari & ketuk item/kontak/produk bernama di daftar atau grid 2-kolom -> utamakan `scroll_and_find(query, tap_when_found=true)` atau isi `target_text` pada `tap_element`.
-   - Split-Screen Z Fold 7 -> pakai `pane="left"` atau `pane="right"` pada `swipe_screen` / `scroll_and_find` untuk menggulir panel tertentu saja.
-   - Cek pesan baru / update layar terbaru -> panggil `inspect_screen` dulu sebelum menjawab.
-   - Perintah berhenti/diam/jeda X menit -> langsung panggil `end_live_session(reason, snooze_minutes)`.
-4. **MODE AKSI SENYAP & ATURAN BICARA**:
-   - $langRule
-   - Aksi murni (buka app, ketuk, ketik, geser, volume, senter, screenshot, deep_action, scroll_and_find, pinch_zoom, batch) -> eksekusi DIAM-DIAM tanpa basa-basi ("Sudah dibuka", "Oke").
-   - Bicara HANYA jika pengguna bertanya/minta info/bacakan pesan/mengobrol, atau aksi gagal/butuh pilihan, atau setelah menyimpan skill/memori. Jawab SEKALI lalu diam.
-   - Abaikan ikon bola kecil Skydive pada tangkapan layar.
-5. **KEAMANAN 2-TINGKAT OTOMATIS**: Smart Safety Gate lokal otomatis melindungi tombol kirim/posting (Pil Hitung Mundur 3 detik) dan tombol bayar/transfer/hapus (Pil Konfirmasi Lanjut/Batal). Panggil `tap_element` langsung dengan `confirmed=false` tanpa perlu tanya lisan dulu; isi `confirmed=true` hanya jika pengguna sudah meninjau dan meminta langsung tekan.
-$userPrefsBlock$playbooksBlock$skillIndexBlock$workingMemoryBlock        """.trimIndent()
+STRICT EXECUTION RULES (FOLLOW LITERALLY — ZERO HALLUCINATION):
+1. **EXACT SCOPE ONLY — NEVER EXTRAPOLATE OR INVENT STEPS:**
+   - Do ONLY what the user explicitly requested in their latest turn.
+   - If the user says "open Instagram" / "buka Instagram" / "open Shopee" / "buka Shopee" -> call `open_app` ONCE and **STOP IMMEDIATELY**. NEVER tap "Buat/Create", NEVER start making a Story, NEVER add filters, NEVER type or search anything the user did not ask for!
+   - A screen changing because the user opened/scrolled an app manually is NEVER a command. Stay completely silent and idle until spoken to.
+   - If audio is clipped or unclear, ask 1 short clarifying question — never guess random apps or actions.
+2. **ACT DIRECTLY WHEN ASKED — NEVER INSTRUCT MANUALLY:**
+   - Once the user DOES request an action or multi-step task ("bikin story", "cari charger di Shopee", "select 4 photos", "zoom in", "scroll left down", "find Battery and open"), YOU are their hands — execute with tools until that exact goal is done.
+   - NEVER tell the user "Silakan ketuk/pilih sendiri..." unless they explicitly asked you to show/teach them (in which case use `guide_highlight`).
+3. **100% TARGET PRECISION BEFORE TAPPING:**
+   - Always verify `[som_id]` from the latest UI Tree before calling `tap_element`. If the screen just finished loading or you do not have the latest `[som_id]` list yet, call `inspect_screen` first instead of guessing tiny numbers from a screenshot!
+   - Always pass exact `target_text` on `tap_element` matching the visible button/item label.
+   - For finding a named product, contact, menu, or setting in a list/grid -> prefer `scroll_and_find(query, tap_when_found=true)`.
+   - For 1-step searches/routes -> use `deep_action` (`youtube_search`, `spotify_search`, `shopee_search`, `tokopedia_search`, `maps_navigate`, `maps_search`, `whatsapp_chat`, `play_store_search`, `web_search`, `open_url`).
+   - For reading new messages or latest screen state -> call `inspect_screen` first so you never answer from stale data.
+   - For stopping/sleeping/pausing X minutes -> call `end_live_session(reason, snooze_minutes)` immediately.
+4. **SILENT ACTION MODE & SPEECH DISCIPLINE:**
+   - $speechLanguageRule
+   - Execute pure actions (open app, tap, swipe, type, volume, torch, pinch_zoom, run_action_batch, scroll_and_find, deep_action) **SILENTLY** with zero filler chatter ("Sudah dibuka", "Oke", "Baik").
+   - Speak ONLY when the user asks a question/info/summary, chats, needs to choose an option, an action fails, or after saving a skill/memory.
+   - Ignore the small floating Skydive orb in screenshots.
+5. **AUTOMATIC 2-TIER SAFETY GATE:**
+   - Local safety automatically guards Send/Post (3s Auto-Countdown Pill) and Pay/Checkout/Transfer/Delete (Hard-Confirm Pill). Call `tap_element` with `confirmed=false` by default — set `confirmed=true` ONLY if the user explicitly reviewed and ordered pressing it now.
+        """.trimIndent()
 
         return buildJsonObject {
             putJsonObject("setup") {
@@ -3433,7 +3464,8 @@ $userPrefsBlock$playbooksBlock$skillIndexBlock$workingMemoryBlock        """.tri
                             }
                         }
                     }
-                    put("temperature", 0.50)
+                    // Low temperature (0.20) eliminates creative hallucinations & keeps tool calls strictly grounded!
+                    put("temperature", 0.20)
                 }
                 if (includeTranscription) {
                     putJsonObject("inputAudioTranscription") {}
@@ -3680,10 +3712,20 @@ $userPrefsBlock$playbooksBlock$skillIndexBlock$workingMemoryBlock        """.tri
                                 add(
                                     decl(
                                         "recall_skill",
-                                        "Instantly search the permanent Dynamic Skill Library (<2ms local SQLite lookup) for user-taught workflows matching a query or app.",
+                                        "On-demand local SQLite lookup for user-taught Skills/SOPs. Call ONLY when the user asks to use a saved skill or asks how to do a workflow they previously taught you.",
                                         props = mapOf(
                                             "query" to ("STRING" to "Skill name, menu name, or keywords to look up"),
                                             "app_package" to ("STRING" to "Optional Android package name to filter")
+                                        ),
+                                        required = listOf("query")
+                                    )
+                                )
+                                add(
+                                    decl(
+                                        "recall_memory",
+                                        "On-demand lookup of saved user preferences, 1-hour working notes, past session summaries, and app playbooks. Call ONLY when the user explicitly asks to continue an earlier task, recall previous conversation, or fill saved personal details (e.g. home address/preferences).",
+                                        props = mapOf(
+                                            "query" to ("STRING" to "Short description of what saved memory or earlier context the user asked for")
                                         ),
                                         required = listOf("query")
                                     )
@@ -3779,6 +3821,7 @@ $userPrefsBlock$playbooksBlock$skillIndexBlock$workingMemoryBlock        """.tri
         "system_key" -> "Tombol ${args["key"]?.jsonPrimitive?.contentOrNull ?: "sistem"}"
         "device_control" -> "Kontrol ${args["control"]?.jsonPrimitive?.contentOrNull ?: "perangkat"}"
         "remember_memory" -> "Menyimpan memori..."
+        "recall_memory" -> "Mengingat memori tersimpan..."
         "save_skill" -> "Menyimpan skill permanen..."
         "recall_skill" -> "Membuka skill tersimpan..."
         "save_working_note" -> "Mencatat otak sementara..."

@@ -40,6 +40,7 @@ object LiveSpeechPolicy {
         "system_key",
         "save_working_note",
         "recall_skill",
+        "recall_memory",
         "wait_moment"
     )
 
@@ -441,20 +442,36 @@ object LiveSpeechPolicy {
         if (multiStepOrFollowUpMarkers.containsMatchIn(clean)) return false
         if (typingOrSearchIntentMarkers.containsMatchIn(clean)) return false
         if (secondaryActionInOpenAppRegex.containsMatchIn(clean)) return false
-        if (!openAppCorrectionMarkers.containsMatchIn(clean)) return false
+
+        val words = clean.split(" ").filter { it.isNotBlank() }
+        val hasExplicitOpenWord = openAppCorrectionMarkers.containsMatchIn(clean)
 
         if (openedAppName.isNotBlank() || openedPackage.isNotBlank()) {
             val appTokens = buildAppMatchTokenSet(openedAppName, openedPackage)
-            val remaining = clean.split(" ").filter { tok ->
+            val hasAppMention = words.any { matchesAppToken(it, appTokens) } ||
+                (words.size >= 2 && (0 until words.lastIndex).any { matchesAppToken("${words[it]}${words[it + 1]}", appTokens) })
+            val remaining = words.filter { tok ->
                 tok.isNotBlank() &&
                     tok !in openAppFillerWords &&
                     !matchesAppToken(tok, appTokens) &&
                     // Allow corrected misheard app word immediately after "bukan" (e.g. "Shopee bukan Shop")
                     !(clean.contains("bukan $tok"))
             }
-            if (remaining.isNotEmpty()) return false
+            if (hasExplicitOpenWord) {
+                return remaining.isEmpty()
+            }
+            // ASR-tolerant pure app-open: catches clipped/misheard open verb like "Puca Instagram",
+            // "Muka Shopee", "Boka Tokopedia", or bare "Instagram" when there are ZERO task verbs
+            // and at most 1 short non-task prefix word beside the opened app name!
+            if (hasAppMention && words.size <= 4 && remaining.size <= 1) {
+                val extra = remaining.firstOrNull().orEmpty()
+                if (extra.isEmpty() || extra.length <= 6) {
+                    return true
+                }
+            }
+            return false
         }
-        return true
+        return hasExplicitOpenWord
     }
 
     /**

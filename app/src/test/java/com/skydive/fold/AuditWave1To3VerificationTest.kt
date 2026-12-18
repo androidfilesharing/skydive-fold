@@ -1359,5 +1359,33 @@ class AuditWave1To3VerificationTest {
                 postToolChainGraceActive = false
             )
         )
+
+        // 6. ASR-tolerant pure app-open cutoff ("Puca Instagram", "Boka Shopee", bare "Instagram")
+        //    MUST close scope immediately so Sky NEVER starts an unprompted Instagram Story!
+        assertTrue(LiveSpeechPolicy.isPureOpenAppUtterance("Puca Instagram", openedAppName = "Instagram", openedPackage = "com.instagram.android"))
+        assertTrue(LiveSpeechPolicy.isPureOpenAppUtterance("Boka Shopee", openedAppName = "Shopee", openedPackage = "com.shopee.id"))
+        assertTrue(LiveSpeechPolicy.isPureOpenAppUtterance("Instagram", openedAppName = "Instagram", openedPackage = "com.instagram.android"))
+        assertFalse(LiveSpeechPolicy.isPureOpenAppUtterance("Puca Instagram bikin story", openedAppName = "Instagram", openedPackage = "com.instagram.android"))
+        assertFalse(LiveSpeechPolicy.isPureOpenAppUtterance("Open Instagram and post story", openedAppName = "Instagram", openedPackage = "com.instagram.android"))
+        assertTrue(LiveSpeechPolicy.isPureActionTool("recall_memory"))
+
+        // 7. Unicode narrow no-break space (\u202F) in Android timestamps ("7.35\u202FPM" vs "7.35 PM")
+        //    must match cleanly in LiveTargetLockOn.resolveBeforeTouch!
+        val origPhoto = UiNode(
+            somId = 19,
+            text = "Gambar mini foto dibuat pada 18 Desember 2026 7.35 PM",
+            role = "Item",
+            isClickable = true,
+            boundsPx = NodeRect(40, 800, 480, 1240),
+            boundsNorm = NodeRect(20, 366, 244, 568)
+        )
+        val livePhotoThinSpace = origPhoto.copy(
+            text = "Gambar mini foto dibuat pada 18 Desember 2026 7.35\u202FPM"
+        )
+        val lockThinSpace = LiveTargetLockOn.resolveBeforeTouch(
+            origPhoto,
+            ScreenSnapshot("com.instagram.android", listOf(livePhotoThinSpace), geom)
+        )
+        assertTrue("Thin-space U+202F timestamp must lock cleanly instead of falsely aborting!", lockThinSpace is LiveTargetLockOn.LockResult.Locked)
     }
 }
