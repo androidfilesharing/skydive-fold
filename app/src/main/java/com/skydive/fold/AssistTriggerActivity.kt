@@ -17,6 +17,12 @@ import com.skydive.fold.service.triggerSkydiveSummon
 class AssistTriggerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (handleDebugIntentIfPresent(intent)) {
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
         val allowedActions = setOf(
             Intent.ACTION_ASSIST,
             Intent.ACTION_VOICE_COMMAND,
@@ -44,5 +50,44 @@ class AssistTriggerActivity : ComponentActivity() {
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleDebugIntentIfPresent(intent)
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    private fun handleDebugIntentIfPresent(intent: Intent?): Boolean {
+        if (!BuildConfig.DEBUG || intent == null) return false
+        if (intent.getBooleanExtra("test_live_stop", false)) {
+            SkydiveApp.instance.liveEngine.stopSession("Debug stop")
+            SkydiveApp.instance.orchestrator.stop("")
+            return true
+        }
+        val livePrompt = intent.getStringExtra("test_live_prompt")?.trim().orEmpty()
+        if (livePrompt.isNotBlank()) {
+            if (SkydiveAccessibilityService.isConnected.value && !SkydiveAccessibilityService.isOverlayVisible.value) {
+                SkydiveAccessibilityService.toggleOverlay()
+            }
+            val engine = SkydiveApp.instance.liveEngine
+            if (engine.state.value.isActive) {
+                engine.sendUserText(livePrompt)
+            } else {
+                engine.startSession(enableMic = false, initialTextPrompt = livePrompt)
+            }
+            return true
+        }
+        val cmd = intent.getStringExtra("test_command")?.trim().orEmpty()
+        if (cmd.isNotBlank()) {
+            if (SkydiveAccessibilityService.isConnected.value && !SkydiveAccessibilityService.isOverlayVisible.value) {
+                SkydiveAccessibilityService.toggleOverlay()
+            }
+            SkydiveApp.instance.orchestrator.submitCommand(cmd)
+            return true
+        }
+        return false
     }
 }

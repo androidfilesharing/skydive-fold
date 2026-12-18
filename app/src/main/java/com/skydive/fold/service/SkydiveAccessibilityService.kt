@@ -159,6 +159,8 @@ class SkydiveAccessibilityService :
     @Volatile
     private var orbHiddenForBankingApp: Boolean = false
     private var lastDisplayConfigKey: Triple<Int, Int, Int> = Triple(0, 0, 0)
+    @Volatile
+    private var lastVolumeDownTapAtMs: Long = 0L
     private val autoDodgeRunnable = Runnable { evaluateOrbAutoDodge() }
 
     private val deviceControls: DeviceControlManager by lazy {
@@ -340,23 +342,28 @@ class SkydiveAccessibilityService :
     override fun onInterrupt() = Unit
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            // Only act as emergency kill-switch when an autonomous UI action is actively executing,
-            // NOT while user is casually lowering YouTube/TikTok video volume during Live listening!
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.repeatCount == 0) {
             val liveEngine = SkydiveApp.instance.liveEngine
+            // 1-click Volume Down cancels an active 3s confirmation pill immediately
             if (liveEngine.hasPendingConfirmation()) {
-                // Cancel ONLY the pending 3s countdown / hard-confirm cleanly without ending Live!
                 liveEngine.resolveLiveConfirmation(false)
                 return true
             }
+            // For running tasks, require 2x quick Volume Down (<=550ms) so 1-click lowers speaker volume normally!
+            val now = System.currentTimeMillis()
+            val isDoubleVolumeDown = (now - lastVolumeDownTapAtMs) in 40L..550L
+            lastVolumeDownTapAtMs = now
+            if (!isDoubleVolumeDown) {
+                return super.onKeyEvent(event)
+            }
+            lastVolumeDownTapAtMs = 0L
             if (liveEngine.isAutonomousTaskActive()) {
-                // Cancel ONLY the delegated autonomous task cleanly & keep Live Voice Shell listening!
-                liveEngine.cancelAutonomousTask("Tugas otonom dihentikan lewat Volume Bawah")
+                liveEngine.cancelAutonomousTask("Tugas otonom dihentikan (2× Volume Bawah)")
                 return true
             }
             val liveStatus = liveEngine.state.value.status
             if (liveStatus == LiveConnectionStatus.ACTING) {
-                liveEngine.stopSession("Aksi dihentikan lewat Volume Bawah")
+                liveEngine.stopSession("Aksi dihentikan (2× Volume Bawah)")
                 return true
             }
             val phase = SkydiveApp.instance.orchestrator.uiState.value.phase
@@ -365,7 +372,7 @@ class SkydiveAccessibilityService :
                     phase == AgentPhase.ACTING ||
                     phase == AgentPhase.AWAITING_CONFIRMATION)
             ) {
-                SkydiveApp.instance.orchestrator.stop("Dihentikan lewat Volume Bawah")
+                SkydiveApp.instance.orchestrator.stop("Dihentikan (2× Volume Bawah)")
                 return true
             }
         }
@@ -1437,7 +1444,9 @@ class SkydiveAccessibilityService :
                 .filter { w ->
                     val rootPkg = w.root?.packageName?.toString()
                     w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        rootPkg != null && rootPkg != packageName && rootPkg != "com.android.systemui"
+                        rootPkg != null && rootPkg != packageName &&
+                        rootPkg != "com.android.systemui" &&
+                        rootPkg != "com.samsung.android.soundassistant"
                 }
                 .sortedWith(
                     compareByDescending<android.view.accessibility.AccessibilityWindowInfo> { it.isFocused }
@@ -1453,7 +1462,11 @@ class SkydiveAccessibilityService :
     private fun findTargetAppRootWindow(): AccessibilityNodeInfo? {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()
-        if (active != null && activePkg != null && activePkg != packageName && activePkg != "com.android.systemui") {
+        if (active != null && activePkg != null &&
+            activePkg != packageName &&
+            activePkg != "com.android.systemui" &&
+            activePkg != "com.samsung.android.soundassistant"
+        ) {
             return active
         }
 
@@ -1463,7 +1476,9 @@ class SkydiveAccessibilityService :
                 .filter { w ->
                     val rootPkg = w.root?.packageName?.toString()
                     w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        rootPkg != null && rootPkg != packageName && rootPkg != "com.android.systemui"
+                        rootPkg != null && rootPkg != packageName &&
+                        rootPkg != "com.android.systemui" &&
+                        rootPkg != "com.samsung.android.soundassistant"
                 }
                 .sortedWith(
                     compareByDescending<android.view.accessibility.AccessibilityWindowInfo> { it.isFocused }

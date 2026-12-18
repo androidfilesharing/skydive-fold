@@ -90,21 +90,15 @@ data class ScreenSnapshot(
     val visualPixelHash: String = ""
 ) {
     /**
-     * Compact structural + perceptual fingerprint used by Loop Guard AND Real-Time Live Vision
-     * to detect ANY meaningful UI update — including newly arrived WhatsApp/Telegram messages
-     * AND pure-pixel canvas changes (IG Story filters, TikTok overlays, Maps, Games when nodes < 10!).
+     * Tree-only structural fingerprint (invariant whether `includeScreenshot` was true or false).
+     * Used by Live Vision fast 450ms tree polling so `includeScreenshot=false` probes never fight `px:` hashes!
      */
-    val stateFingerprint: String
+    val structuralFingerprint: String
         get() = buildString {
             append(packageName)
             append('#')
             append(nodes.size)
             append('|')
-            if (nodes.size < 10 && visualPixelHash.isNotBlank()) {
-                append("px:")
-                append(visualPixelHash)
-                append('|')
-            }
             val head = nodes.take(20)
             head.forEach {
                 append(it.displayLabel.take(28))
@@ -125,5 +119,16 @@ data class ScreenSnapshot(
                     append(';')
                 }
             }
+        }
+
+    /**
+     * Full structural + perceptual pixel fingerprint used by `AgentOrchestrator` Loop Guard
+     * so custom canvases (`nodes < 10`, e.g. IG Story, TikTok, Games) accurately track visual pixel changes!
+     */
+    val stateFingerprint: String
+        get() = if (nodes.size < 10 && visualPixelHash.isNotBlank()) {
+            "$structuralFingerprint|px:$visualPixelHash"
+        } else {
+            structuralFingerprint
         }
 }

@@ -231,6 +231,9 @@ class GeminiLiveEngine(
     @Volatile
     private var postBackRecoveryUntilMs: Long = 0L
 
+    @Volatile
+    private var postToolContinuationUntilMs: Long = 0L
+
     private val recentUserTurnsLock = Any()
     private val recentUserTurns = ArrayDeque<String>(6)
 
@@ -656,6 +659,7 @@ class GeminiLiveEngine(
         lastInjectedContextPackage = ""
         uiTreeSyncedWithModel = false
         postBackRecoveryUntilMs = 0L
+        postToolContinuationUntilMs = 0L
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -700,6 +704,11 @@ class GeminiLiveEngine(
             pendingTextOnReady = clean
             return
         }
+        if (isAutonomousTaskActiveFlag && LiveSpeechPolicy.parseCancelTaskCommand(clean)) {
+            cancelAutonomousTask("Tugas dibatalkan")
+            flushAudioPlayer()
+            return
+        }
         LiveSpeechPolicy.parseStopListeningCommand(clean)?.let { stopMatch ->
             stopMatch.snoozeMinutes?.let { WakeWordForegroundService.snoozeForMinutes(it) }
             stopSession(
@@ -718,7 +727,6 @@ class GeminiLiveEngine(
             activePackage = latestSnapshot?.packageName.orEmpty()
         )
         userTurnEpoch++
-        activeModelTurnEpoch = userTurnEpoch
         clearUserTurnOnNextInput = true
         hadNewUserInputSinceLastReply = true
         hasAuthorizedUserTurn = true
@@ -868,6 +876,7 @@ class GeminiLiveEngine(
         lastInjectedContextPackage = ""
         uiTreeSyncedWithModel = false
         postBackRecoveryUntilMs = 0L
+        postToolContinuationUntilMs = 0L
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -1141,13 +1150,14 @@ class GeminiLiveEngine(
             if (calls.isNotEmpty()) {
                 val nowMs = System.currentTimeMillis()
                 val backRecoveryGraceActive = postBackRecoveryUntilMs > 0L && nowMs <= postBackRecoveryUntilMs
+                val postToolChainGrace = postToolContinuationUntilMs > 0L && nowMs <= postToolContinuationUntilMs
                 val authorized = LiveSpeechPolicy.isToolCallAuthorized(
                     hasAuthorizedUserTurn = hasAuthorizedUserTurn,
                     awaitingPostToolChain = awaitingPostToolReply,
                     includeTranscription = includeTranscriptionInSetup,
                     lastGenuineMicSpeechAtMs = lastGenuineMicSpeechAtMs,
                     lastTurnResetAtMs = lastTurnResetAtMs,
-                    postToolChainGraceActive = backRecoveryGraceActive
+                    postToolChainGraceActive = backRecoveryGraceActive || postToolChainGrace
                 )
                 if (backRecoveryGraceActive) {
                     // Consume 1-shot BACK recovery grace immediately so it can NEVER fuel a runaway loop!
@@ -1709,12 +1719,17 @@ class GeminiLiveEngine(
             if ((pureOpenScopeCompleted || blockedUnrequestedAction) && userTurnEpoch == toolStartEpoch) {
                 hasAuthorizedUserTurn = false
                 postBackRecoveryUntilMs = 0L
+                postToolContinuationUntilMs = 0L
                 lastTurnResetAtMs = System.currentTimeMillis()
                 Log.d(
                     "SkydiveLive",
                     "Scope closed immediately (pureOpen=$pureOpenScopeCompleted, blocked=$blockedUnrequestedAction) for turn='$lastUserTurnText'"
                 )
             } else {
+                // Protect Step 2..N tool calls (e.g. run_action_batch right after open_app) from late pre-tool speech turnComplete!
+                if (!hasDelegatedStart) {
+                    postToolContinuationUntilMs = System.currentTimeMillis() + 5_000L
+                }
                 val didBackStep = executedTools.any { it.first == "system_key" }
                 val userWasCorrecting = Regex("\\b(salah|keliru|bukan|ulang|kembali|balik|koreksi)\\b")
                     .containsMatchIn(lastUserTurnText.lowercase(Locale.ROOT))
@@ -2764,9 +2779,10 @@ class GeminiLiveEngine(
             if (!userSpeaking) break
             delay(120L)
         }
-        // Atomically arm Voice Shell reply flags so Byte-0 Ghost Turn Guard lets Sky speak cleanly!
+        // Atomically arm Voice Shell reply flags so Byte-0 Ghost Turn Guard & Duplicate Guard let Sky speak cleanly!
         awaitingPostToolReply = true
         hasAuthorizedUserTurn = true
+        hadNewUserInputSinceLastReply = true
         suppressUnpromptedTurn = false
         suppressPostToolAudio = false
         suppressDuplicateRepeatTurn = false
@@ -2857,7 +2873,7 @@ class GeminiLiveEngine(
                     bridge?.captureSnapshot(includeScreenshot = false, forceFresh = false)
                 }.getOrNull() ?: continue
 
-                val fp = quickSnap.stateFingerprint
+                val fp = quickSnap.structuralFingerprint
                 val screenChanged = fp != lastStreamedFingerprint
                 val visualCanvasHeartbeat = quickSnap.nodes.size < 6 && (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 3_500L else 6_500L)
                 val minIntervalOk = (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 380L else 1_080L)
@@ -2898,7 +2914,7 @@ class GeminiLiveEngine(
 
     private fun updateLatestSnapshot(snap: ScreenSnapshot) {
         latestSnapshot = snap
-        lastStreamedFingerprint = snap.stateFingerprint
+        lastStreamedFingerprint = snap.structuralFingerprint
         lastStreamedFrameAtMs = System.currentTimeMillis()
     }
 
