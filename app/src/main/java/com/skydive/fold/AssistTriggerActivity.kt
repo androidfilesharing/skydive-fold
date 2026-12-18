@@ -1,0 +1,48 @@
+package com.skydive.fold
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import com.skydive.fold.service.SkydiveAccessibilityService
+import com.skydive.fold.service.triggerSkydiveSummon
+
+/**
+ * Zero-UI transparent instant trigger Activity:
+ * - Handles ACTION_ASSIST / ACTION_VOICE_COMMAND
+ * - Exposed via "Skydive Live" launcher alias for Samsung One UI 8 Side Button (2x Power press)!
+ * Starts Skydive Live directly over whatever app you are currently using and exits immediately.
+ */
+class AssistTriggerActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val allowedActions = setOf(
+            Intent.ACTION_ASSIST,
+            Intent.ACTION_VOICE_COMMAND,
+            Intent.ACTION_MAIN,
+            null
+        )
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isDeviceLocked = keyguard?.isKeyguardLocked == true
+        if (intent?.action !in allowedActions || isDeviceLocked) {
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
+        if (!SkydiveAccessibilityService.isConnected.value) {
+            // Accessibility isn't on yet -> open MainActivity so user can enable it
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            )
+        } else {
+            triggerSkydiveSummon()
+        }
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+}

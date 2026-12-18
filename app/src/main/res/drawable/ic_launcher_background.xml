@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep obsidian-indigo midnight base -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="16"
+                android:startY="10"
+                android:endX="94"
+                android:endY="100"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF12182B" />
+                <item android:offset="0.55" android:color="#FF0B0E18" />
+                <item android:offset="1.0" android:color="#FF07080F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft ambient cyan-lavender glow radiating behind Sky -->
+    <path android:pathData="M54,54m-44,0a44,44 0,1 1,88 0a44,44 0,1 1,-88 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="52"
+                android:gradientRadius="44"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#5538BDF8" />
+                <item android:offset="0.48" android:color="#2EA78BFA" />
+                <item android:offset="0.78" android:color="#16F472B6" />
+                <item android:offset="1.0" android:color="#0007080F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

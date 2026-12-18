@@ -1,0 +1,20 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class com.skydive.fold.core.** { *; }
+-keep class com.skydive.fold.service.** { *; }
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keepclassmembers class * {
+    @kotlinx.serialization.SerialName <fields>;
+}
+-keep,includedescriptorclasses class com.skydive.fold.**$$serializer { *; }
+-keepclassmembers class com.skydive.fold.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.skydive.fold.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

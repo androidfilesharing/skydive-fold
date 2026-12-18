@@ -1,0 +1,363 @@
+package com.skydive.fold.core.routing
+
+import com.skydive.fold.core.config.AgentMode
+import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.memory.PlanStep
+import com.skydive.fold.core.perception.NodeRect
+import kotlinx.serialization.Serializable
+
+enum class SwipeDirection { UP, DOWN, LEFT, RIGHT }
+
+enum class SystemKeyAction { BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS }
+
+enum class DeviceControlKind {
+    VOLUME_UP,
+    VOLUME_DOWN,
+    VOLUME_SET,
+    VOLUME_MUTE,
+    VOLUME_UNMUTE,
+    RINGER_SILENT,
+    RINGER_VIBRATE,
+    RINGER_NORMAL,
+    MEDIA_PLAY_PAUSE,
+    MEDIA_NEXT,
+    MEDIA_PREVIOUS,
+    TORCH_ON,
+    TORCH_OFF,
+    TORCH_TOGGLE,
+    TAKE_SCREENSHOT,
+    LOCK_SCREEN,
+    QUICK_SETTINGS,
+    SPLIT_SCREEN,
+    POWER_DIALOG,
+    ROTATION_ON,
+    ROTATION_OFF,
+    BRIGHTNESS_UP,
+    BRIGHTNESS_DOWN,
+    BRIGHTNESS_SET,
+    SET_ALARM,
+    SET_TIMER,
+    SHOW_ALARMS,
+    SHOW_TIMERS,
+    OPEN_CAMERA_PHOTO,
+    OPEN_CAMERA_VIDEO,
+    OPEN_CAMERA_SELFIE,
+    CLIPBOARD_COPY,
+    CLIPBOARD_READ,
+    CLIPBOARD_PASTE,
+    CREATE_CALENDAR_EVENT,
+    SHARE_TEXT,
+    SEND_SMS,
+    COMPOSE_EMAIL,
+    OPEN_WIFI_PANEL,
+    OPEN_VOLUME_PANEL,
+    OPEN_BLUETOOTH_SETTINGS,
+    OPEN_NFC_PANEL,
+    OPEN_DISPLAY_SETTINGS,
+    OPEN_AIRPLANE_SETTINGS,
+    OPEN_HOTSPOT_SETTINGS,
+    OPEN_DND_SETTINGS,
+    DIAL_NUMBER,
+    GET_TIME_DATE,
+    GET_BATTERY_STATUS,
+    GET_VOLUME_STATUS,
+    GET_STORAGE_STATUS,
+    GET_NETWORK_STATUS,
+    HIDE_ORB,
+    MOVE_ORB,
+    BANKING_MODE,
+    QUICK_CALCULATE
+}
+
+enum class AgentPhase {
+    IDLE,
+    LISTENING,
+    THINKING,
+    ACTING,
+    GUIDING,
+    AWAITING_CONFIRMATION,
+    SECURE_HANDOFF,
+    DONE,
+    ERROR
+}
+
+sealed interface AgentAction {
+    val label: String
+    val isSensitive: Boolean get() = false
+
+    data class TapNode(
+        val somId: Int,
+        override val label: String,
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class TapNormalized(
+        val xNorm: Int,
+        val yNorm: Int,
+        override val label: String,
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class LongPressNode(
+        val somId: Int,
+        val durationMs: Long = 750L,
+        override val label: String,
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class LongPressNormalized(
+        val xNorm: Int,
+        val yNorm: Int,
+        val durationMs: Long = 750L,
+        override val label: String,
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class DoubleTapNode(
+        val somId: Int,
+        override val label: String
+    ) : AgentAction
+
+    data class DoubleTapNormalized(
+        val xNorm: Int,
+        val yNorm: Int,
+        override val label: String
+    ) : AgentAction
+
+    data class DragNormalized(
+        val startXNorm: Int,
+        val startYNorm: Int,
+        val endXNorm: Int,
+        val endYNorm: Int,
+        val durationMs: Long = 450L,
+        override val label: String
+    ) : AgentAction
+
+    data class PinchZoom(
+        val centerXNorm: Int = 500,
+        val centerYNorm: Int = 500,
+        val zoomIn: Boolean = true,
+        val spreadNorm: Int = 220,
+        val durationMs: Long = 420L,
+        override val label: String = if (zoomIn) "Zoom in (2 kursor)" else "Zoom out (2 kursor)"
+    ) : AgentAction {
+        /**
+         * Computes diagonal 2-finger start & end normalized points (0..1000), clamped safely away
+         * from Samsung Edge Panel / navigation gesture borders (40..960).
+         */
+        fun computeTwoFingerEndpoints(): Pair<Pair<Pair<Int, Int>, Pair<Int, Int>>, Pair<Pair<Int, Int>, Pair<Int, Int>>> {
+            val cx = centerXNorm.coerceIn(180, 820)
+            val cy = centerYNorm.coerceIn(180, 820)
+            val nearR = 65f
+            val farR = (65 + spreadNorm.coerceIn(100, 360)).coerceAtMost(410).toFloat()
+            // 35-degree diagonal matches natural thumb + index finger pinch
+            val cosA = 0.819f
+            val sinA = 0.574f
+            val dxNear = (nearR * cosA).toInt()
+            val dyNear = (nearR * sinA).toInt()
+            val dxFar = (farR * cosA).toInt()
+            val dyFar = (farR * sinA).toInt()
+
+            val f1Near = (cx - dxNear).coerceIn(40, 960) to (cy + dyNear).coerceIn(40, 960)
+            val f1Far = (cx - dxFar).coerceIn(40, 960) to (cy + dyFar).coerceIn(40, 960)
+            val f2Near = (cx + dxNear).coerceIn(40, 960) to (cy - dyNear).coerceIn(40, 960)
+            val f2Far = (cx + dxFar).coerceIn(40, 960) to (cy - dyFar).coerceIn(40, 960)
+
+            return if (zoomIn) {
+                (f1Near to f1Far) to (f2Near to f2Far)
+            } else {
+                (f1Far to f1Near) to (f2Far to f2Near)
+            }
+        }
+    }
+
+    data class ActionBatch(
+        val steps: List<AgentAction>,
+        val allowAppChange: Boolean = false,
+        val preConfirmed: Boolean = false,
+        override val label: String = "Multi-Kursor (${steps.size} aksi)"
+    ) : AgentAction {
+        override val isSensitive: Boolean get() = !preConfirmed && steps.any { it.isSensitive }
+    }
+
+    data class TypeText(
+        val somId: Int?,
+        val text: String,
+        val submit: Boolean = false,
+        val append: Boolean = false,
+        val clearOnly: Boolean = false,
+        override val label: String = if (clearOnly) "Hapus isi kolom" else "Ketik \"$text\"",
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class Swipe(
+        val direction: SwipeDirection,
+        override val label: String = "Geser ${direction.name.lowercase()}",
+        val distanceFraction: Float = 0.50f,
+        val repeat: Int = 1,
+        val pane: String = "full"
+    ) : AgentAction
+
+    data class SystemKey(
+        val key: SystemKeyAction,
+        override val label: String = key.name
+    ) : AgentAction
+
+    data class OpenApp(
+        val packageName: String,
+        val appName: String,
+        override val label: String = "Buka $appName"
+    ) : AgentAction
+
+    data class LaunchDeepIntent(
+        val intentKind: DeepIntentKind,
+        val queryOrUri: String,
+        override val label: String
+    ) : AgentAction
+
+    data class DeviceControl(
+        val kind: DeviceControlKind,
+        val valueInt: Int? = null,
+        val secondaryInt: Int? = null,
+        val valueStr: String? = null,
+        override val label: String,
+        override val isSensitive: Boolean = false
+    ) : AgentAction
+
+    data class GuideHighlight(
+        val somId: Int?,
+        val boundsNorm: NodeRect?,
+        val instruction: String,
+        override val label: String = instruction
+    ) : AgentAction
+
+    data class Wait(
+        val durationMs: Long = 1000L,
+        override val label: String = "Menunggu layar..."
+    ) : AgentAction
+
+    data class RequestSecureHandoff(
+        val reason: String,
+        override val label: String = reason
+    ) : AgentAction
+
+    data class Done(
+        val answer: String,
+        override val label: String = answer
+    ) : AgentAction
+}
+
+enum class DeepIntentKind {
+    MAPS_SEARCH,
+    MAPS_NAVIGATION,
+    YOUTUBE_SEARCH,
+    SPOTIFY_SEARCH,
+    PLAY_STORE_SEARCH,
+    SHOPEE_SEARCH,
+    TOKOPEDIA_SEARCH,
+    WEB_URL,
+    WEB_SEARCH,
+    SETTINGS_PAGE,
+    WHATSAPP_CHAT
+}
+
+data class VisualAnnotation(
+    val boundsNorm: NodeRect? = null,
+    val tapPointNorm: Pair<Int, Int>? = null,
+    val swipeEndNorm: Pair<Int, Int>? = null,
+    val secondaryStartNorm: Pair<Int, Int>? = null,
+    val secondaryEndNorm: Pair<Int, Int>? = null,
+    val multiTargetsNorm: List<Pair<Int, Int>> = emptyList(),
+    val multiActiveIndex: Int = 0,
+    val caption: String = "",
+    val isGuidance: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class PendingConfirmation(
+    val action: AgentAction,
+    val description: String,
+    val secondsRemaining: Int
+)
+
+data class AgentUiState(
+    val phase: AgentPhase = AgentPhase.IDLE,
+    val mode: AgentMode = AgentMode.ACTION,
+    val currentGoal: String = "",
+    val statusHeadline: String = "Siap membantu",
+    val detailMessage: String = "",
+    val activeTier: ExecutionTier? = null,
+    val lastLatencyMs: Long = 0L,
+    val stepNumber: Int = 0,
+    val maxSteps: Int = 30,
+    val plan: List<PlanStep> = emptyList(),
+    val sessionCostUsd: Double = 0.0,
+    val localActionsSaved: Int = 0,
+    val cloudCallsMade: Int = 0,
+    val visualAnnotation: VisualAnnotation? = null,
+    val pendingConfirmation: PendingConfirmation? = null,
+    val handoffReason: String? = null,
+    val liveTranscript: String = "",
+    val lastAnswer: String = ""
+)
+
+@Serializable
+data class LlmActionPayload(
+    val thought: String = "",
+    val action: String = "done",
+    val som_id: Int? = null,
+    val x: Int? = null,
+    val y: Int? = null,
+    val x2: Int? = null,
+    val y2: Int? = null,
+    val duration_ms: Int? = null,
+    val zoom_in: Boolean? = null,
+    val spread: Int? = null,
+    val steps: List<BatchSubStepPayload>? = null,
+    val text: String? = null,
+    val submit: Boolean? = null,
+    val append: Boolean? = null,
+    val clear_only: Boolean? = null,
+    val direction: String? = null,
+    val amount: String? = null,
+    val repeat: Int? = null,
+    val pane: String? = null,
+    val intent_kind: String? = null,
+    val query: String? = null,
+    val key: String? = null,
+    val control: String? = null,
+    val value: Int? = null,
+    val minutes: Int? = null,
+    val stream: String? = null,
+    val app_name: String? = null,
+    val package_name: String? = null,
+    val instruction: String? = null,
+    val answer: String? = null,
+    val sensitive: Boolean? = null,
+    val remember_fact: RememberFactPayload? = null,
+    val learn_playbook: String? = null,
+    val plan: List<PlanStep>? = null
+)
+
+@Serializable
+data class RememberFactPayload(
+    val key: String = "",
+    val value: String = ""
+)
+
+@Serializable
+data class BatchSubStepPayload(
+    val action: String = "tap",
+    val som_id: Int? = null,
+    val x: Int? = null,
+    val y: Int? = null,
+    val x2: Int? = null,
+    val y2: Int? = null,
+    val text: String? = null,
+    val submit: Boolean? = null,
+    val direction: String? = null,
+    val amount: String? = null,
+    val duration_ms: Int? = null,
+    val reason: String? = null,
+    val confirmed: Boolean? = null
+)

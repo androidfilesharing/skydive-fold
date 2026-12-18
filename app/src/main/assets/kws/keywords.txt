@@ -1,0 +1,12 @@
+▁S K Y :1.80 #0.28 @Sky
+▁HA LO ▁S K Y :2.20 #0.17 @Halo_Sky
+▁HA LL O ▁S K Y :2.20 #0.17 @Hallo_Sky
+▁HE LO ▁S K Y :2.20 #0.17 @Helo_Sky
+▁HE LL O ▁S K Y :2.20 #0.17 @Hello_Sky
+▁HA LO ▁S K A I :2.15 #0.18 @Halo_Skai
+▁HE LL O ▁S K A I :2.15 #0.18 @Hello_Skai
+▁HE Y ▁S K Y :2.20 #0.17 @Hey_Sky
+▁HA I ▁S K Y :2.20 #0.17 @Hai_Sky
+▁HI ▁S K Y :2.15 #0.18 @Hi_Sky
+▁OKAY ▁S K Y :2.15 #0.18 @Okay_Sky
+▁O K ▁S K Y :2.15 #0.18 @Ok_Sky

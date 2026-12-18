@@ -1,0 +1,28 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local configuration & SDK paths
+local.properties
+
+# Keystores & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+*.env
+.env*
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
