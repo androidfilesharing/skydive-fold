@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -55,6 +56,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -116,6 +118,17 @@ class GeminiWebRtcTransport(
 
     @Volatile
     private var hasConnectedOnce = false
+
+    private data class PendingFunctionStep(
+        val callId: String,
+        val name: String,
+        val initialArgs: JsonObject?,
+        val partialArgs: StringBuilder = StringBuilder()
+    )
+
+    private val transcriptSources = ConcurrentHashMap<String, String>()
+    private val pendingFunctionSteps = ConcurrentHashMap<Int, PendingFunctionStep>()
+    private val dispatchedCallIds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var activeModel: String = ""
@@ -183,6 +196,7 @@ class GeminiWebRtcTransport(
                 "interactions HTTP ${createResp.first}: ${createResp.second.take(140)}"
             )
         }
+        Log.i(TAG, "POST /interactions ($model) OK: ${createResp.second.take(280)}")
 
         val createJson = runCatching { json.parseToJsonElement(createResp.second).jsonObject }.getOrNull()
             ?: return ConnectOutcome.FallbackToWebSocket("Invalid interactions JSON")
@@ -502,11 +516,24 @@ class GeminiWebRtcTransport(
         }
 
         when (eventType) {
+            "output.transcript.start" -> {
+                val trId = obj["transcript_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val source = obj["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (trId.isNotBlank() && source.isNotBlank()) {
+                    transcriptSources[trId] = source
+                }
+                if (source == "model") {
+                    callbacks.onAiSpeakingState(true)
+                }
+            }
+
             "output.transcript.delta", "output.transcript", "output.transcript.stop" -> {
+                val trId = obj["transcript_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val txt = obj["delta"]?.jsonPrimitive?.contentOrNull
                     ?: obj["text"]?.jsonPrimitive?.contentOrNull
                     ?: ""
-                val source = obj["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val source = obj["source"]?.jsonPrimitive?.contentOrNull
+                    ?: transcriptSources[trId].orEmpty()
                 val isFinal = eventType != "output.transcript.delta" ||
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
@@ -516,8 +543,10 @@ class GeminiWebRtcTransport(
                         callbacks.onAiSpeakingState(!isFinal)
                         callbacks.onAiTranscript(txt, isFinal)
                     }
-                } else if (eventType == "output.transcript.stop" && source != "user") {
-                    callbacks.onAiSpeakingState(false)
+                }
+                if (eventType == "output.transcript.stop") {
+                    if (trId.isNotBlank()) transcriptSources.remove(trId)
+                    if (source != "user") callbacks.onAiSpeakingState(false)
                 }
             }
 
@@ -529,6 +558,60 @@ class GeminiWebRtcTransport(
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
                     callbacks.onUserTranscript(txt, isFinal)
+                }
+            }
+
+            "step.start" -> {
+                val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: -1
+                val step = obj["step"]?.jsonObject
+                if (step != null) {
+                    val stepType = step["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val nestedCall = step["function_call"]?.jsonObject
+                    if (stepType == "function_call" || nestedCall != null) {
+                        val fc = nestedCall ?: step
+                        val callId = fc["call_id"]?.jsonPrimitive?.contentOrNull
+                            ?: fc["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val name = fc["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val initArgs = fc["arguments"]?.jsonObject ?: fc["args"]?.jsonObject
+                        if (name.isNotBlank()) {
+                            if (idx >= 0) {
+                                pendingFunctionSteps[idx] = PendingFunctionStep(callId, name, initArgs)
+                            } else {
+                                dispatchFunctionCallFields(callId, name, initArgs ?: JsonObject(emptyMap()))
+                            }
+                        }
+                    }
+                }
+            }
+
+            "step.delta" -> {
+                val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: -1
+                val delta = obj["delta"]?.jsonObject ?: obj
+                val deltaType = delta["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (deltaType) {
+                    "arguments", "function_call_arguments" -> {
+                        val chunk = delta["partial_arguments"]?.jsonPrimitive?.contentOrNull
+                            ?: delta["arguments"]?.jsonPrimitive?.contentOrNull
+                            ?: delta["delta"]?.jsonPrimitive?.contentOrNull
+                            ?: ""
+                        if (chunk.isNotEmpty() && idx >= 0) {
+                            pendingFunctionSteps[idx]?.partialArgs?.append(chunk)
+                        }
+                    }
+                    "function_call" -> {
+                        dispatchFunctionCall(delta)
+                    }
+                }
+            }
+
+            "step.stop" -> {
+                val idx = obj["index"]?.jsonPrimitive?.intOrNull ?: -1
+                val pending = if (idx >= 0) pendingFunctionSteps.remove(idx) else null
+                if (pending != null) {
+                    val parsedArgs = pending.partialArgs.toString().trim().takeIf { it.isNotEmpty() }?.let { rawArgs ->
+                        runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
+                    } ?: pending.initialArgs ?: JsonObject(emptyMap())
+                    dispatchFunctionCallFields(pending.callId, pending.name, parsedArgs)
                 }
             }
 
@@ -546,7 +629,7 @@ class GeminiWebRtcTransport(
                 }
             }
 
-            "function_call", "tool_call" -> {
+            "function_call", "tool_call", "output.function_call" -> {
                 dispatchFunctionCall(obj)
             }
 
@@ -581,13 +664,18 @@ class GeminiWebRtcTransport(
         val args = obj["arguments"]?.jsonObject
             ?: obj["args"]?.jsonObject
             ?: JsonObject(emptyMap())
-        if (name.isNotBlank()) {
-            Log.i(TAG, "WebRTC function_call: $name($args) callId=$callId")
-            callbacks.onFunctionCall(callId, name, args)
-        }
+        dispatchFunctionCallFields(callId, name, args)
+    }
+
+    private fun dispatchFunctionCallFields(callId: String, name: String, args: JsonObject) {
+        if (name.isBlank()) return
+        if (callId.isNotBlank() && !dispatchedCallIds.add(callId)) return
+        Log.i(TAG, "WebRTC function_call: $name($args) callId=$callId")
+        callbacks.onFunctionCall(callId, name, args)
     }
 
     fun sendFunctionResult(callId: String, name: String, resultText: String, isError: Boolean = false) {
+        Log.i(TAG, "WebRTC DC send function_result name=$name callId=$callId dcState=${eventsChannel?.state()}")
         val payload = buildJsonObject {
             put("event_type", "function_result")
             if (callId.isNotBlank()) put("call_id", callId)
@@ -752,6 +840,9 @@ class GeminiWebRtcTransport(
     }
 
     private fun disposePeerOnly() {
+        transcriptSources.clear()
+        pendingFunctionSteps.clear()
+        dispatchedCallIds.clear()
         videoPushJob?.cancel()
         videoPushJob = null
         runCatching { videoSource?.capturerObserver?.onCapturerStopped() }
@@ -794,8 +885,8 @@ class GeminiWebRtcTransport(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val SDP_MEDIA = "application/sdp".toMediaType()
         private val CANDIDATE_WEBRTC_MODELS = listOf(
-            "gemini-live-duplex-1",
-            "gemini-live-1"
+            "gemini-live-1",
+            "gemini-live-duplex-1"
         )
 
         @Volatile
