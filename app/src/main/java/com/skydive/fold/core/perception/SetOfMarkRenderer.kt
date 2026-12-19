@@ -217,10 +217,21 @@ object SetOfMarkRenderer {
         return RectF(baseX, baseY, baseX + badgeW, baseY + badgeH)
     }
 
+    fun renderWithNormalizedRuler(scaledBitmap: Bitmap): Bitmap {
+        val target = if (scaledBitmap.isMutable) {
+            scaledBitmap
+        } else {
+            scaledBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        drawNormalizedRulerTicks(Canvas(target), target.width, target.height)
+        return target
+    }
+
     private fun drawNormalizedRulerTicks(canvas: Canvas, outW: Int, outH: Int) {
+        val s = (kotlin.math.min(outW, outH) / 310f).coerceIn(1f, 1.75f)
         val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(150, 56, 189, 248)
-            strokeWidth = 1.6f
+            strokeWidth = 1.6f * s
         }
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -228,34 +239,46 @@ object SetOfMarkRenderer {
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(235, 241, 245, 249)
-            textSize = 13.5f
+            textSize = 13.5f * s
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
+        val tickLen = 11f * s
+        val edgeInset = 12f * s
+        val halfPillW = 16f * s
+        val pillH = 16f * s
+        val halfPillH = 8f * s
+        val pillW = 32f * s
+        val corner = 4f * s
+        val baselineOffset = 12.5f * s
         // All-4-edge (Top, Bottom, Left, Right) 0..1000 proportional calibration ticks so
         // vision models locate exact (x, y) coordinates anywhere on large unfolded screens without parallax!
         for (norm in 100..900 step 100) {
             val x = (norm / 1000f) * outW
             val y = (norm / 1000f) * outH
             // Top & Bottom ticks
-            canvas.drawLine(x, 0f, x, 11f, tickPaint)
-            canvas.drawLine(x, outH - 11f, x, outH.toFloat(), tickPaint)
+            canvas.drawLine(x, 0f, x, tickLen, tickPaint)
+            canvas.drawLine(x, outH - tickLen, x, outH.toFloat(), tickPaint)
             // Left & Right ticks
-            canvas.drawLine(0f, y, 11f, y, tickPaint)
-            canvas.drawLine(outW - 11f, y, outW.toFloat(), y, tickPaint)
+            canvas.drawLine(0f, y, tickLen, y, tickPaint)
+            canvas.drawLine(outW - tickLen, y, outW.toFloat(), y, tickPaint)
 
             if (norm % 200 == 0 || norm == 500) {
                 val txt = norm.toString()
                 // Top & Bottom labels
-                canvas.drawRoundRect(RectF(x - 16f, 12f, x + 16f, 28f), 4f, 4f, pillPaint)
-                canvas.drawText(txt, x, 24.5f, labelPaint)
-                canvas.drawRoundRect(RectF(x - 16f, outH - 28f, x + 16f, outH - 12f), 4f, 4f, pillPaint)
-                canvas.drawText(txt, x, outH - 15.5f, labelPaint)
+                canvas.drawRoundRect(RectF(x - halfPillW, edgeInset, x + halfPillW, edgeInset + pillH), corner, corner, pillPaint)
+                canvas.drawText(txt, x, edgeInset + baselineOffset, labelPaint)
+                val bottomTop = outH - edgeInset - pillH
+                canvas.drawRoundRect(RectF(x - halfPillW, bottomTop, x + halfPillW, outH - edgeInset), corner, corner, pillPaint)
+                canvas.drawText(txt, x, bottomTop + baselineOffset, labelPaint)
                 // Left & Right labels
-                canvas.drawRoundRect(RectF(12f, y - 8f, 44f, y + 8f), 4f, 4f, pillPaint)
-                canvas.drawText(txt, 28f, y + 4.5f, labelPaint)
-                canvas.drawRoundRect(RectF(outW - 44f, y - 8f, outW - 12f, y + 8f), 4f, 4f, pillPaint)
-                canvas.drawText(txt, outW - 28f, y + 4.5f, labelPaint)
+                val vTop = y - halfPillH
+                val vBot = y + halfPillH
+                canvas.drawRoundRect(RectF(edgeInset, vTop, edgeInset + pillW, vBot), corner, corner, pillPaint)
+                canvas.drawText(txt, edgeInset + halfPillW, vTop + baselineOffset, labelPaint)
+                val rightLeft = outW - edgeInset - pillW
+                canvas.drawRoundRect(RectF(rightLeft, vTop, outW - edgeInset, vBot), corner, corner, pillPaint)
+                canvas.drawText(txt, rightLeft + halfPillW, vTop + baselineOffset, labelPaint)
             }
         }
     }

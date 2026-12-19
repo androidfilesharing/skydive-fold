@@ -12,6 +12,7 @@ import android.util.Log
 import com.skydive.fold.core.config.AgentConfig
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.llm.awaitResponse
+import com.skydive.fold.core.perception.SetOfMarkRenderer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -716,9 +717,9 @@ class GeminiWebRtcTransport(
 
     fun sendUserText(text: String) {
         val payload = buildJsonObject {
-            put("event_type", "interaction.input")
+            put("event_type", "input")
             put(
-                "input",
+                "content",
                 buildJsonArray {
                     add(
                         buildJsonObject {
@@ -741,14 +742,22 @@ class GeminiWebRtcTransport(
     private fun sendDataChannelJson(payload: String) {
         if (closed) return
         scope.launch {
-            val dc = eventsChannel ?: return@launch
-            if (dc.state() != DataChannel.State.OPEN) return@launch
-            runCatching {
-                val bytes = payload.toByteArray(Charsets.UTF_8)
-                dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
-            }.onFailure { e ->
-                Log.w(TAG, "DataChannel send failed: ${e.message}")
+            var waitedMs = 0L
+            while (!closed && waitedMs < 2_500L) {
+                val dc = eventsChannel
+                if (dc != null && dc.state() == DataChannel.State.OPEN) {
+                    runCatching {
+                        val bytes = payload.toByteArray(Charsets.UTF_8)
+                        dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+                    }.onFailure { e ->
+                        Log.w(TAG, "DataChannel send failed: ${e.message}")
+                    }
+                    return@launch
+                }
+                delay(35L)
+                waitedMs += 35L
             }
+            Log.w(TAG, "DataChannel send skipped after timeout (state=${eventsChannel?.state()})")
         }
     }
 
@@ -807,18 +816,21 @@ class GeminiWebRtcTransport(
             val h = (source.height / 2 * 2).coerceAtLeast(160)
             if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
         }
+        // Apply 4-edge 0..1000 calibration ticks so WebRTC live tap_xy/drag_xy avoids Y-axis parallax drift.
+        val annotated = SetOfMarkRenderer.renderWithNormalizedRuler(scaled)
         try {
-            val i420 = bitmapToI420(scaled)
+            val i420 = bitmapToI420(annotated)
             val frame = VideoFrame(i420, 0, SystemClock.elapsedRealtimeNanos())
             try {
                 observer.onFrameCaptured(frame)
                 if (frameNum == 1 || frameNum % 15 == 0) {
-                    Log.i(TAG, "Pushed WebRTC screen video frame #$frameNum (${scaled.width}x${scaled.height})")
+                    Log.i(TAG, "Pushed WebRTC screen video frame #$frameNum (${annotated.width}x${annotated.height})")
                 }
             } finally {
                 frame.release()
             }
         } finally {
+            if (annotated !== scaled && annotated !== source) annotated.recycle()
             if (scaled !== source) scaled.recycle()
         }
     }

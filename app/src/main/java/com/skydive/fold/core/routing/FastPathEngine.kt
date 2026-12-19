@@ -171,7 +171,13 @@ object FastPathEngine {
             return false
         }
         if ((lowerPkg.contains("calculator") || lowerPkg.contains("kalkulator")) &&
-            (lower == "hapus" || lower == "del" || lower == "delete" || lowerId.contains("del") || lowerId.contains("clear"))
+            (lower == "hapus" || lower == "c (hapus)" || lower.startsWith("c (") || lower == "del" || lower == "delete" ||
+                lowerId.contains("del") || lowerId.contains("clear"))
+        ) {
+            return false
+        }
+        if (lowerPkg.contains("clock") &&
+            (lower == "reset" || lower == "hapus" || lowerId.contains("reset") || lowerId.contains("stopwatch"))
         ) {
             return false
         }

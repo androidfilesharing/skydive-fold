@@ -851,13 +851,26 @@ class LiveTurnActionTracker {
             }
 
             "tap_element" -> {
-                val maxAllowed = (explicitCount ?: 1).coerceIn(1, 2)
+                val isKeypadApp = normPkg.contains("calculator") || normPkg.contains("kalkulator") ||
+                    normPkg.contains("dialer") || normPkg.contains("phone")
+                val maxAllowed = when {
+                    explicitCount != null -> explicitCount.coerceIn(1, 5)
+                    isKeypadApp -> 4
+                    else -> 1
+                }
+                val lastTap = actionsInTurn.lastOrNull { it.toolName == "tap_element" }
+                val backToBackSameTarget = lastTap != null &&
+                    lastTap.packageName == normPkg &&
+                    lastTap.argKey == normKey && normKey.isNotEmpty()
                 val sameTargetCount = actionsInTurn.count { prev ->
                     prev.toolName == "tap_element" &&
                         prev.packageName == normPkg &&
                         prev.argKey == normKey && normKey.isNotEmpty()
                 }
-                if (sameTargetCount >= maxAllowed) {
+                if ((isKeypadApp && sameTargetCount >= maxAllowed) ||
+                    (!isKeypadApp && explicitCount == null && backToBackSameTarget) ||
+                    (!isKeypadApp && explicitCount != null && sameTargetCount >= maxAllowed)
+                ) {
                     return Decision(
                         allowed = false,
                         blockReason = "ACTION_ALREADY_DONE: Elemen tersebut sudah diketuk pada perintah ini. Tunggu perintah pengguna berikutnya."

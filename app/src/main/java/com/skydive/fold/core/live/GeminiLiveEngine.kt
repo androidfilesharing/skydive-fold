@@ -248,6 +248,11 @@ class GeminiLiveEngine(
     private var includeTranscriptionInSetup = true
     private var pendingStartMic = true
     private var pendingTextOnReady: String? = null
+    @Volatile private var pendingStartApiKey = ""
+    @Volatile private var initialPromptForFailover: String? = null
+    @Volatile private var webrtcConnectedAtMs = 0L
+    @Volatile private var webrtcHadMeaningfulResponse = false
+    @Volatile private var hasAttemptedWsFailover = false
 
     var onGlidingCursorAction: ((AgentAction, ScreenSnapshot) -> Unit)? = null
     var onClearGlidingCursor: (() -> Unit)? = null
@@ -421,6 +426,11 @@ class GeminiLiveEngine(
         _aiSpeechLevel.value = 0f
         pendingStartMic = enableMic
         pendingTextOnReady = initialTextPrompt
+        pendingStartApiKey = apiKey
+        initialPromptForFailover = initialTextPrompt
+        webrtcConnectedAtMs = 0L
+        webrtcHadMeaningfulResponse = false
+        hasAttemptedWsFailover = false
         includeTranscriptionInSetup = true
         candidateIndex = 0
         startToolQueueWorker()
@@ -459,7 +469,8 @@ class GeminiLiveEngine(
                     if (isStoppingManually) return
                     setupCompleted = true
                     activeTransport = LiveTransportKind.WEBRTC
-                    lastActivityAtMs = System.currentTimeMillis()
+                    webrtcConnectedAtMs = System.currentTimeMillis()
+                    lastActivityAtMs = webrtcConnectedAtMs
                     Log.i(TAG, "NATIVE WEBRTC LIVE READY! model=$model")
                     if (configStore.config.value.autoDuckMediaDuringLive) {
                         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -507,6 +518,7 @@ class GeminiLiveEngine(
                     if (isStoppingManually) return
                     val clean = text.trim()
                     if (clean.isEmpty()) return
+                    webrtcHadMeaningfulResponse = true
                     lastActivityAtMs = System.currentTimeMillis()
                     _state.update { cur ->
                         val next = if (clearAiTranscriptOnNextDelta || cur.aiTranscript == "Siap") {
@@ -540,6 +552,7 @@ class GeminiLiveEngine(
 
                 override fun onFunctionCall(callId: String, name: String, args: JsonObject) {
                     if (isStoppingManually) return
+                    webrtcHadMeaningfulResponse = true
                     lastActivityAtMs = System.currentTimeMillis()
                     val callObj = buildJsonObject {
                         if (callId.isNotBlank()) put("id", callId)
@@ -551,6 +564,34 @@ class GeminiLiveEngine(
 
                 override fun onDisconnected(reason: String, isError: Boolean) {
                     if (isStoppingManually) return
+                    val elapsedSinceConnect = if (webrtcConnectedAtMs > 0L) {
+                        System.currentTimeMillis() - webrtcConnectedAtMs
+                    } else 0L
+                    val prematureDrop = !webrtcHadMeaningfulResponse &&
+                        (webrtcConnectedAtMs <= 0L || elapsedSinceConnect < 6_000L)
+                    if (prematureDrop && !hasAttemptedWsFailover && pendingStartApiKey.isNotBlank()) {
+                        hasAttemptedWsFailover = true
+                        val retryKey = pendingStartApiKey
+                        val retryMic = pendingStartMic
+                        val retryPrompt = initialPromptForFailover
+                        Log.i(TAG, "WebRTC dropped prematurely (${elapsedSinceConnect}ms, reason=$reason) -> auto-failover to Bidi WebSocket")
+                        teardownTransportResources()
+                        setupCompleted = false
+                        pendingTextOnReady = retryPrompt
+                        candidateIndex = 0
+                        includeTranscriptionInSetup = true
+                        startToolQueueWorker()
+                        _state.update {
+                            it.copy(
+                                status = LiveConnectionStatus.CONNECTING,
+                                toolStatus = "Beralih ke WebSocket Live..."
+                            )
+                        }
+                        connectJob = scope.launch {
+                            startWebSocketFallback(retryKey, retryMic)
+                        }
+                        return
+                    }
                     Log.w(TAG, "WebRTC disconnected (isError=$isError): $reason")
                     teardownTransportResources()
                     SkydiveLiveForegroundService.stop(context)
@@ -719,7 +760,9 @@ class GeminiLiveEngine(
 
                 override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                     if (ws !== webSocket) return
-                    val isCapacity = code == 1011 || reason.contains("overloaded", true) || reason.contains("high demand", true)
+                    val isCapacity = code == 1011 || reason.contains("overloaded", true) ||
+                        reason.contains("high demand", true) || reason.contains("quota", true) ||
+                        reason.contains("rate", true) || reason.contains("limit", true)
                     if (!setupCompleted && _state.value.status == LiveConnectionStatus.CONNECTING) {
                         handleWsPreSetupFailure(apiKey, code, reason)
                     } else if (_state.value.isActive && !isStoppingManually && isCapacity && candidateIndex + 1 < candidateModels.size) {
@@ -901,7 +944,26 @@ class GeminiLiveEngine(
 
             sc["outputTranscription"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull?.let { delta ->
                 if (delta.isNotBlank() && !isInterruptedTurnTailSuppressed() && !suppressPostToolAudio) {
-                    synchronized(spokenBufferLock) { currentTurnSpokenBuffer.append(delta) }
+                    val fullTurnSoFar = synchronized(spokenBufferLock) {
+                        currentTurnSpokenBuffer.append(delta)
+                        currentTurnSpokenBuffer.toString().trim()
+                    }
+                    val elapsedSinceResetMs = (System.currentTimeMillis() - lastTurnResetAtMs).coerceAtLeast(0L)
+                    if (!hasAuthorizedUserTurn && !awaitingPostToolReply &&
+                        LiveSpeechPolicy.isDuplicateUnpromptedReply(
+                            currentReply = fullTurnSoFar,
+                            previousReply = lastCompletedReplyText,
+                            elapsedSincePreviousMs = elapsedSinceResetMs,
+                            hadNewUserInput = false
+                        )
+                    ) {
+                        Log.i(TAG, "Suppressed unprompted duplicate WS reply: ${fullTurnSoFar.take(80)}")
+                        suppressPostToolAudio = true
+                        flushAudioPlayer()
+                        synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
+                        return@let
+                    }
+                    Log.d(TAG, "WS AI transcript delta: ${delta.trim().take(120)}")
                     _state.update { cur ->
                         val next = if (clearAiTranscriptOnNextDelta || cur.aiTranscript == "Siap") {
                             clearAiTranscriptOnNextDelta = false
@@ -1186,6 +1248,7 @@ class GeminiLiveEngine(
 
         val wsResponses = mutableListOf<JsonObject>()
         var shouldCloseSessionAfter = false
+        var hadNonBlockedTool = false
 
         try {
             for (callEl in calls) {
@@ -1197,6 +1260,7 @@ class GeminiLiveEngine(
                 val label = friendlyToolLabel(name, args)
                 _state.update { it.copy(toolStatus = label, toolCallsCount = it.toolCallsCount + 1) }
 
+                Log.i(TAG, "Live tool start [$activeTransport]: $name($args)")
                 val resultText = try {
                     runSingleLiveTool(name, args, currentBridge)
                 } catch (ce: CancellationException) {
@@ -1209,6 +1273,13 @@ class GeminiLiveEngine(
                     Log.e(TAG, "Tool $name error: ${t.message}", t)
                     "Gagal menjalankan $name: ${t.message?.take(80)}"
                 }
+                Log.i(TAG, "Live tool done [$activeTransport] $name -> ${resultText.replace('\n', ' ').take(200)}")
+
+                val isBlockedDuplicate = resultText.startsWith("ACTION_ALREADY_DONE:") ||
+                    resultText.startsWith("ACTION_BLOCKED:")
+                if (!isBlockedDuplicate) {
+                    hadNonBlockedTool = true
+                }
 
                 if (name == "end_live_session") {
                     shouldCloseSessionAfter = true
@@ -1216,7 +1287,7 @@ class GeminiLiveEngine(
 
                 if (activeTransport == LiveTransportKind.WEBRTC) {
                     // Sync fresh post-action RTP video frame BEFORE DataChannel function_result so Gemini sees the updated screen immediately!
-                    if (name != "end_live_session" && name != "session_note" && !resultText.startsWith("ACTION_ALREADY_DONE:")) {
+                    if (name != "end_live_session" && name != "session_note" && !isBlockedDuplicate) {
                         webrtcTransport?.pushImmediateScreenFrame()
                         delay(60L)
                     }
@@ -1233,13 +1304,20 @@ class GeminiLiveEngine(
             }
         } finally {
             isExecutingTool = false
-            postToolContinuationUntilMs = System.currentTimeMillis() + 6_000L
-            awaitingPostToolReply = true
+            if (hadNonBlockedTool) {
+                postToolContinuationUntilMs = System.currentTimeMillis() + 6_000L
+                awaitingPostToolReply = true
+            } else {
+                postToolContinuationUntilMs = 0L
+                awaitingPostToolReply = false
+            }
             onClearGlidingCursor?.invoke()
             if (wsResponses.isNotEmpty() && activeTransport == LiveTransportKind.WEBSOCKET) {
                 sendWsToolResponses(wsResponses)
-                // Push fresh post-action screen frame on WebSocket right away so Gemini sees the result!
-                sendWsCurrentScreenFrame(force = true)
+                // Push fresh post-action screen frame ONLY when an action actually ran (prevents blocked-tool reply loops).
+                if (hadNonBlockedTool) {
+                    sendWsCurrentScreenFrame(force = true)
+                }
             }
             if (shouldCloseSessionAfter) {
                 delay(220L)
@@ -1323,7 +1401,17 @@ class GeminiLiveEngine(
                 if (!guard.allowed) return guard.blockReason
 
                 val action = AgentAction.TapNode(somId = resolvedNode.somId, label = reason)
-                if (!confirmIfSensitive(resolvedNode.displayLabel, reason, confirmed, action, freshSnap)) {
+                if (!confirmIfSensitive(
+                        targetLabel = resolvedNode.displayLabel,
+                        reason = reason,
+                        alreadyConfirmed = confirmed,
+                        action = action,
+                        snap = freshSnap,
+                        viewId = resolvedNode.viewId,
+                        isAggregatedCard = resolvedNode.isAggregatedCard,
+                        isUnlabeled = resolvedNode.isUnlabeled
+                    )
+                ) {
                     return "Aksi dibatalkan oleh pengguna."
                 }
                 onGlidingCursorAction?.invoke(action, freshSnap)
@@ -1617,12 +1705,18 @@ class GeminiLiveEngine(
         reason: String,
         alreadyConfirmed: Boolean,
         action: AgentAction,
-        snap: ScreenSnapshot
+        snap: ScreenSnapshot,
+        viewId: String = "",
+        isAggregatedCard: Boolean = false,
+        isUnlabeled: Boolean = false
     ): Boolean {
         if (alreadyConfirmed || !configStore.config.value.confirmSensitiveActions) return true
         val risk = FastPathEngine.classifyActionRisk(
             text = targetLabel,
+            viewId = viewId,
             reason = reason,
+            isAggregatedCard = isAggregatedCard,
+            isUnlabeled = isUnlabeled,
             packageName = snap.packageName
         )
         if (risk == ActionRiskLevel.NONE) return true
@@ -1711,7 +1805,7 @@ PRINSIP UTAMA:
 4. Ingatan Kerja Sesi & Pencarian Harga Termurah:
    - Jika pengguna HANYA minta "scroll ke bawah" / "geser atas": lakukan **1× `swipe_screen`** lalu **berhenti**! HANYA lanjut beberapa langkah jika pengguna secara eksplisit bilang *"cari paling murah"*, *"gulir terus sampai ketemu"*, atau meminta sekian kali (dan catat temuan penting via `session_note` agar tidak lupa saat pindah aplikasi).
    - Saat diminta mencari harga termurah di e-commerce, utamakan menekan filter **"Termurah"** bila tersedia, lalu catat harga termurah di `session_note`.
-5. Grounding Visual & UI Akurat: Kamu melihat layar pengguna secara real-time. Untuk tombol standar di dalam aplikasi gunakan `inspect_screen` dulu sebelum `tap_element` (JANGAN menebak `som_id` lama dari halaman sebelumnya!). Untuk game, kanvas, peta, atau ikon tanpa label, langsung gunakan `tap_xy` / `drag_xy` (`0..1000`).
+5. Grounding Visual & UI Akurat: Kamu melihat layar pengguna secara real-time dengan penggaris koordinat 0..1000 di ke-4 tepi layar. Untuk tombol standar di dalam aplikasi gunakan `inspect_screen` dulu sebelum `tap_element` (JANGAN menebak `som_id` lama dari halaman sebelumnya!). Untuk game, kanvas, peta, atau ikon tanpa label, gunakan `tap_xy` / `drag_xy` (`0..1000`) berpatokan pada penggaris tepi layar.
 6. Ketik & Kirim Pesan Secara Jujur (Anti-Halusinasi):
    - Saat mengetik atau mengirim pesan di aplikasi baru, panggil `inspect_screen()` terlebih dahulu bila kotak input belum pasti, atau panggil `type_text` tanpa menebak `som_id` lama agar otomatis mengunci kotak input yang terlihat.
    - **DILARANG** bilang *"pesan sudah terkirim"* kecuali hasil tool menyatakan `TEKS_TERKIRIM` atau kamu melihat pesan sudah terkirim dan kotak ketik kosong. Jika hasil tool menyebut `TEKS_TERISI_BELUM_TERKIRIM`, segera ketuk tombol Kirim/Send (`tap_element` atau `inspect_screen`) — jangan sekadar bicara!

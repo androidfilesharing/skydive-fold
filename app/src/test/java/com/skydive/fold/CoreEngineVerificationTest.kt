@@ -17,7 +17,9 @@ import com.skydive.fold.core.perception.RawAccessibilityElement
 import com.skydive.fold.core.perception.ScreenSnapshot
 import com.skydive.fold.core.perception.UiNode
 import com.skydive.fold.core.perception.UiTreePruner
+import com.skydive.fold.core.routing.ActionRiskLevel
 import com.skydive.fold.core.routing.AgentOrchestrator
+import com.skydive.fold.core.routing.FastPathEngine
 import com.skydive.fold.core.routing.LiveTargetLockOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -585,5 +587,39 @@ class CoreEngineVerificationTest {
             assertTrue("Expected swipe #${i + 1} allowed", tracker.checkAndRecord("swipe_screen", "com.tokopedia.tkpd", "down", nowMs = 100L + i).allowed)
         }
         assertFalse(tracker.checkAndRecord("swipe_screen", "com.tokopedia.tkpd", "down", nowMs = 200L).allowed)
+    }
+
+    @Test
+    fun calculatorClearAndClockResetAvoidFalseHighRiskAndKeypadMultiTapWorks() {
+        // Calculator "C (Hapus)" and Clock "Reset" must NOT trigger 30s HIGH_HARD_CONFIRM gates.
+        assertEquals(
+            ActionRiskLevel.NONE,
+            FastPathEngine.classifyActionRisk(
+                text = "C (Hapus)",
+                viewId = "com.sec.android.app.popupcalculator:id/calc_keypad_btn_clear",
+                packageName = "com.sec.android.app.popupcalculator"
+            )
+        )
+        assertEquals(
+            ActionRiskLevel.NONE,
+            FastPathEngine.classifyActionRisk(
+                text = "Reset",
+                viewId = "com.sec.android.app.clockpackage:id/stopwatch_reset_button",
+                packageName = "com.sec.android.app.clockpackage"
+            )
+        )
+
+        // Keypad apps allow sequential repeated digits ("1" -> "+" -> "1" -> "0" -> "0") while regular apps still block consecutive accidental double taps.
+        val tracker = LiveTurnActionTracker()
+        tracker.onUserSpeech("t_calc", "hitung seratus tambah seratus")
+        assertTrue(tracker.checkAndRecord("tap_element", "com.sec.android.app.popupcalculator", "id:btn_1").allowed)
+        assertTrue(tracker.checkAndRecord("tap_element", "com.sec.android.app.popupcalculator", "id:btn_plus").allowed)
+        assertTrue(tracker.checkAndRecord("tap_element", "com.sec.android.app.popupcalculator", "id:btn_1").allowed)
+        assertTrue(tracker.checkAndRecord("tap_element", "com.sec.android.app.popupcalculator", "id:btn_0").allowed)
+        assertTrue(tracker.checkAndRecord("tap_element", "com.sec.android.app.popupcalculator", "id:btn_0").allowed)
+
+        tracker.onUserSpeech("t_shop", "chat penjual")
+        assertTrue(tracker.checkAndRecord("tap_element", "com.shopee.id", "id:chat_btn").allowed)
+        assertFalse(tracker.checkAndRecord("tap_element", "com.shopee.id", "id:chat_btn").allowed)
     }
 }
