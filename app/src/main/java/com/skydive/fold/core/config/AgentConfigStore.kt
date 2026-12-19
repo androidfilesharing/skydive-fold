@@ -41,7 +41,7 @@ data class AgentConfig(
     val themePreference: ThemePreference = ThemePreference.DARK,
     val enablePrivacyRedaction: Boolean = true,
     val enableGlidingCursor: Boolean = true,
-    val enableWakeWord: Boolean = false,
+    val enableWakeWord: Boolean = true,
     val autoDuckMediaDuringLive: Boolean = true,
     val enableShizukuBackend: Boolean = true,
     val enableMediaProjectionVision: Boolean = true,
@@ -146,6 +146,15 @@ class AgentConfigStore(context: Context) {
             autoHealed = true
         }
 
+        val wakeMigrated = prefs.getBoolean("halo_sky_v4_enabled_once", false)
+        val loadedWakeWord = if (!wakeMigrated) {
+            prefs.edit().putBoolean("halo_sky_v4_enabled_once", true).apply()
+            autoHealed = true
+            true
+        } else {
+            prefs.getBoolean("enable_wake_word", true)
+        }
+
         val configObj = AgentConfig(
             geminiApiKey = loadedGeminiKey,
             customGeminiModel = loadedCustomModel,
@@ -160,7 +169,7 @@ class AgentConfigStore(context: Context) {
             themePreference = theme,
             enablePrivacyRedaction = prefs.getBoolean("enable_privacy_redaction", true),
             enableGlidingCursor = prefs.getBoolean("enable_gliding_cursor", true),
-            enableWakeWord = prefs.getBoolean("enable_wake_word", false),
+            enableWakeWord = loadedWakeWord,
             autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),

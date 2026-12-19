@@ -248,17 +248,20 @@ class WakeWordForegroundService : Service() {
         Log.d(TAG, "WAKE WORD DETECTED (Sherpa-ONNX Offline): '$phrase'")
         playWakeHaptic()
         playSoftWakeChime()
-        pauseListeningNow()
-        // Sherpa already stopped AudioRecord; 120ms breath ensures clean mic handoff to GeminiLiveEngine
-        mainHandler.postDelayed({
-            triggerSkydiveSummon(initialCommand = null)
-        }, 120L)
+        mainHandler.removeCallbacks(startListeningRunnable)
+        // Ensure Sherpa AudioRecord is cleanly stopped off-main before WebRTC grabs VOICE_COMMUNICATION mic
+        serviceScope.launch(Dispatchers.IO) {
+            sherpaEngine?.pauseListening(awaitStopMs = 220L)
+            mainHandler.post {
+                triggerSkydiveSummon(initialCommand = null, handsFreeWakeWord = true)
+            }
+        }
         // Safety recovery: if summon couldn't activate Live/Agent (e.g., Accessibility paused), re-arm KWS!
         mainHandler.postDelayed({
             if (shouldListenNow()) {
                 scheduleStart(150L)
             }
-        }, 2000L)
+        }, 2500L)
     }
 
     /**
@@ -353,8 +356,8 @@ class WakeWordForegroundService : Service() {
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_sky_status)
-            .setContentTitle("Standby Offline 'Sky' / 'Halo Sky' Aktif")
-            .setContentText("Ucapkan \"Sky\" atau \"Halo Sky\" kapan saja — video tetap jalan mulus")
+            .setContentTitle("Standby Offline 'Halo Sky' Aktif")
+            .setContentText("Ucapkan \"Halo Sky\" kapan saja — 100% hands-free tanpa pause video")
             .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Matikan", stopPending).build())

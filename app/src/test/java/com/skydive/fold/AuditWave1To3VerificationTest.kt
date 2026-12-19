@@ -78,13 +78,13 @@ class AuditWave1To3VerificationTest {
 
         val keywordLines = keywordsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         assertTrue("keywords.txt should define at least 1 wake keyword", keywordLines.isNotEmpty())
-        assertTrue(
-            "keywords.txt must include standalone @Sky wake word",
-            keywordLines.any { it.contains("@Sky") && it.startsWith("▁S K Y ") }
+        assertFalse(
+            "keywords.txt must NOT include standalone single-word @Sky (prevents ambient false triggers)",
+            keywordLines.any { it.endsWith("@Sky") && it.startsWith("▁S K Y ") }
         )
         assertTrue(
-            "keywords.txt must include Indonesian @Halo_Sky variants",
-            keywordLines.any { it.contains("@Halo_Sky") }
+            "keywords.txt must include Indonesian @Halo_Sky and @Helo_Sky variants",
+            keywordLines.any { it.contains("@Halo_Sky") } && keywordLines.any { it.contains("@Helo_Sky") }
         )
         val parsedTokenSequences = mutableListOf<Pair<String, List<String>>>()
         for (line in keywordLines) {

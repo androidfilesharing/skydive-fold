@@ -285,7 +285,8 @@ class GeminiLiveEngine(
      */
     fun toggleLiveSession(
         launcherContext: Context? = null,
-        initialPrompt: String? = null
+        initialPrompt: String? = null,
+        skipProjectionPrompt: Boolean = false
     ) {
         if (_state.value.isActive) {
             stopSession("Sesi Live dimatikan")
@@ -315,8 +316,8 @@ class GeminiLiveEngine(
         }
 
         val proj = SkydiveApp.instance.mediaProjectionEngine
-        // 1. Need MediaProjection consent? Launch translucent consent activity from BAL-exempt AccessibilityService!
-        if (cfg.enableMediaProjectionVision && !proj.isActive.value && !proj.sessionDeclinedByUser) {
+        // 1. Need MediaProjection consent? Skip consent popup on hands-free "Halo Sky" voice summon so it's 100% touch-free!
+        if (!skipProjectionPrompt && cfg.enableMediaProjectionVision && !proj.isActive.value && !proj.sessionDeclinedByUser) {
             val launched = MediaProjectionPermissionActivity.launchFromAnywhere(
                 preferredContext = launcherContext,
                 startLiveAfter = true,
@@ -329,9 +330,10 @@ class GeminiLiveEngine(
         }
 
         // 2. Ensure Android 14–16 FOREGROUND_SERVICE_MICROPHONE is active before starting mic capture!
+        // Note: When WakeWordForegroundService is already running, the process already holds an active microphone FGS.
         if (!SkydiveLiveForegroundService.hasMicCapability.value) {
             val fgsStarted = SkydiveLiveForegroundService.startMicOnly(launcherContext ?: context)
-            if (!fgsStarted) {
+            if (!fgsStarted && !WakeWordForegroundService.isRunning.value) {
                 // Use 0ms invisible translucent Activity trampoline so Android 16 ALWAYS permits mic FGS from Orb!
                 val launched = MediaProjectionPermissionActivity.launchFromAnywhere(
                     preferredContext = launcherContext,

@@ -306,8 +306,8 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Wake Word Offline \"Sky\" / \"Halo Sky\"",
-                subtitle = "Opsional (bisa matikan jika cukup ketuk Orb 1× untuk mulai Live)",
+                title = "Wake Word Offline \"Halo Sky\"",
+                subtitle = "Ucapkan \"Halo Sky\" / \"Hey Sky\" kapan saja — 100% hands-free tanpa popup & tanpa pause video",
                 checked = config.enableWakeWord,
                 onCheckedChange = { enabled ->
                     store.update { it.copy(enableWakeWord = enabled) }

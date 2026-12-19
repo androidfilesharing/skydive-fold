@@ -1,4 +1,3 @@
-▁S K Y :1.80 #0.28 @Sky
 ▁HA LO ▁S K Y :2.20 #0.17 @Halo_Sky
 ▁HA LL O ▁S K Y :2.20 #0.17 @Hallo_Sky
 ▁HE LO ▁S K Y :2.20 #0.17 @Helo_Sky

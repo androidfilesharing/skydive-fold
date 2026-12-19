@@ -30,7 +30,7 @@ class SkydiveVoiceSession(context: Context) : VoiceInteractionSession(context) {
 /**
  * Shared instant summon used by Digital Assistant gesture, Side Button 2x, Quick Tile, and Wake Word.
  */
-fun triggerSkydiveSummon(initialCommand: String? = null) {
+fun triggerSkydiveSummon(initialCommand: String? = null, handsFreeWakeWord: Boolean = false) {
     val app = SkydiveApp.instance
     SkydiveAccessibilityService.instance?.showOrbOverlay()
     val cleanCmd = initialCommand?.trim().orEmpty()
@@ -40,7 +40,7 @@ fun triggerSkydiveSummon(initialCommand: String? = null) {
     if (live.state.value.isActive) {
         if (cleanCmd.isNotBlank()) {
             live.sendUserText(cleanCmd)
-        } else {
+        } else if (!handsFreeWakeWord) {
             live.stopSession("Sesi Live dimatikan")
         }
         return
@@ -50,11 +50,15 @@ fun triggerSkydiveSummon(initialCommand: String? = null) {
     if (app.configStore.config.value.hasGeminiLiveReady) {
         live.toggleLiveSession(
             launcherContext = SkydiveAccessibilityService.instance ?: app,
-            initialPrompt = cleanCmd.ifBlank { null }
+            initialPrompt = cleanCmd.ifBlank { null },
+            skipProjectionPrompt = handsFreeWakeWord
         )
     } else if (cleanCmd.isNotBlank()) {
         app.orchestrator.submitCommand(cleanCmd)
     } else {
-        live.toggleLiveSession(launcherContext = SkydiveAccessibilityService.instance ?: app)
+        live.toggleLiveSession(
+            launcherContext = SkydiveAccessibilityService.instance ?: app,
+            skipProjectionPrompt = handsFreeWakeWord
+        )
     }
 }
