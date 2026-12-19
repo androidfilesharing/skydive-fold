@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "com.skydive.fold"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.skydive.fold"
@@ -23,6 +24,30 @@ android {
         ndk {
             // Keep APK compact for Samsung Galaxy Z Fold 7 (64-bit ARM Snapdragon)
             abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_STL=c++_shared",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DGGML_NATIVE=OFF",
+                    "-DGGML_OPENMP=OFF",
+                    "-DGGML_LLAMAFILE=OFF",
+                    "-DLLAMA_OPENSSL=OFF",
+                    "-DLLAMA_BUILD_COMMON=OFF",
+                    "-DLLAMA_BUILD_TOOLS=OFF",
+                    "-DLLAMA_BUILD_EXAMPLES=OFF",
+                    "-DLLAMA_BUILD_TESTS=OFF",
+                    "-DLLAMA_BUILD_SERVER=OFF"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
         }
     }
 
@@ -87,6 +112,21 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
+    }
+}
+
+val fetchLlamaCpp = tasks.register<Exec>("fetchLlamaCpp") {
+    workingDir = rootProject.projectDir
+    commandLine("bash", "scripts/fetch-llama-cpp.sh")
+    outputs.file(rootProject.file("third_party/llama.cpp/include/llama.h"))
+}
+
+tasks.configureEach {
+    if (name == "preBuild" || name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(fetchLlamaCpp)
     }
 }
 

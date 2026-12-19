@@ -100,6 +100,7 @@ fun TierPill(tier: ExecutionTier) {
     val color = when (tier) {
         ExecutionTier.LOCAL_FAST -> SkydiveColors.Emerald
         ExecutionTier.LOCAL_NPU -> SkydiveColors.Violet
+        ExecutionTier.LOCAL_GGUF -> SkydiveColors.Emerald
         ExecutionTier.CLOUD_FRONTIER -> SkydiveColors.Sky
         ExecutionTier.CLOUD_FALLBACK -> SkydiveColors.DarkAccentIndigo
         ExecutionTier.CLOUD_VISUAL_FALLBACK -> SkydiveColors.Amber

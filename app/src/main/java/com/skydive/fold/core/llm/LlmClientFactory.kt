@@ -20,6 +20,7 @@ object LlmClientFactory {
                 apiKey = config.activeApiKey,
                 modelId = config.activeClassicModelId
             )
+            LlmProviderKind.ON_DEVICE_GGUF -> LocalGgufClient(config)
         }
     }
 
@@ -40,6 +41,7 @@ object LlmClientFactory {
                 apiKey = config.activeApiKey,
                 modelId = config.activeClassicModelId
             ).testConnection()
+            LlmProviderKind.ON_DEVICE_GGUF -> LocalGgufClient(config).testConnection()
         }
     }
 }

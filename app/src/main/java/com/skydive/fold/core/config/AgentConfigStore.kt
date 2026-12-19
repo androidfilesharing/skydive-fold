@@ -50,7 +50,18 @@ data class AgentConfig(
     val enableShizukuBackend: Boolean = false,
     val enableMediaProjectionVision: Boolean = true,
     val enableWindowOnlyScreenshot: Boolean = true,
-    val extraSensitivePackages: String = ""
+    val extraSensitivePackages: String = "",
+    val localGgufModelPath: String = "",
+    val localGgufFileName: String = "",
+    val localGgufSizeBytes: Long = 0L,
+    val localGgufSourceUri: String = "",
+    val localMmprojPath: String = "",
+    val localMmprojFileName: String = "",
+    val localContextSize: Int = 4096,
+    val localThreads: Int = 4,
+    val localMaxTokens: Int = 384,
+    val localTemperature: Float = 0.2f,
+    val localGpuLayers: Int = 0
 ) {
     val extraSensitivePackageSet: Set<String>
         get() = extraSensitivePackages.split(',', '\n', ';')
@@ -64,11 +75,18 @@ data class AgentConfig(
     val hasCloudCredentials: Boolean
         get() = activeApiKey.isNotBlank()
 
+    val hasLocalGgufReady: Boolean
+        get() = provider == LlmProviderKind.ON_DEVICE_GGUF && localGgufModelPath.isNotBlank()
+
+    val hasInferenceReady: Boolean
+        get() = if (provider == LlmProviderKind.ON_DEVICE_GGUF) hasLocalGgufReady else hasCloudCredentials
+
     val activeApiKey: String
         get() = when (provider) {
             LlmProviderKind.GEMINI -> geminiApiKey.trim()
             LlmProviderKind.OPENAI_COMPATIBLE -> openaiApiKey.trim()
             LlmProviderKind.ANTHROPIC -> anthropicApiKey.trim()
+            LlmProviderKind.ON_DEVICE_GGUF -> ""
         }
 
     val activeBaseUrl: String
@@ -76,6 +94,7 @@ data class AgentConfig(
             LlmProviderKind.GEMINI -> GEMINI_BASE_URL
             LlmProviderKind.OPENAI_COMPATIBLE -> openaiBaseUrl.trim().ifBlank { LlmProviderKind.OPENAI_COMPATIBLE.defaultBaseUrl }
             LlmProviderKind.ANTHROPIC -> anthropicBaseUrl.trim().ifBlank { LlmProviderKind.ANTHROPIC.defaultBaseUrl }
+            LlmProviderKind.ON_DEVICE_GGUF -> ""
         }
 
     val activeClassicModelId: String
@@ -90,6 +109,7 @@ data class AgentConfig(
             }
             LlmProviderKind.OPENAI_COMPATIBLE -> openaiModel.trim().ifBlank { LlmProviderKind.OPENAI_COMPATIBLE.defaultModel }
             LlmProviderKind.ANTHROPIC -> anthropicModel.trim().ifBlank { LlmProviderKind.ANTHROPIC.defaultModel }
+            LlmProviderKind.ON_DEVICE_GGUF -> localGgufFileName.ifBlank { LlmProviderKind.ON_DEVICE_GGUF.defaultModel }
         }
 
     val customModelLooksLikeKey: Boolean
@@ -98,6 +118,7 @@ data class AgentConfig(
                 LlmProviderKind.GEMINI -> customGeminiModel.trim()
                 LlmProviderKind.OPENAI_COMPATIBLE -> openaiModel.trim()
                 LlmProviderKind.ANTHROPIC -> anthropicModel.trim()
+                LlmProviderKind.ON_DEVICE_GGUF -> ""
             }
         )
 
@@ -236,7 +257,18 @@ class AgentConfigStore(context: Context) {
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", false),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
             enableWindowOnlyScreenshot = prefs.getBoolean("enable_window_only_screenshot", true),
-            extraSensitivePackages = prefs.getString("extra_sensitive_packages", "") ?: ""
+            extraSensitivePackages = prefs.getString("extra_sensitive_packages", "") ?: "",
+            localGgufModelPath = prefs.getString("local_gguf_path", "") ?: "",
+            localGgufFileName = prefs.getString("local_gguf_name", "") ?: "",
+            localGgufSizeBytes = prefs.getLong("local_gguf_size", 0L),
+            localGgufSourceUri = prefs.getString("local_gguf_uri", "") ?: "",
+            localMmprojPath = prefs.getString("local_mmproj_path", "") ?: "",
+            localMmprojFileName = prefs.getString("local_mmproj_name", "") ?: "",
+            localContextSize = prefs.getInt("local_ctx", 4096),
+            localThreads = prefs.getInt("local_threads", 4),
+            localMaxTokens = prefs.getInt("local_max_tokens", 384),
+            localTemperature = prefs.getFloat("local_temp", 0.2f),
+            localGpuLayers = prefs.getInt("local_gpu_layers", 0)
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -244,7 +276,7 @@ class AgentConfigStore(context: Context) {
 
     private fun save(c: AgentConfig) {
         prefs.edit()
-            .putInt("prefs_version", 7)
+            .putInt("prefs_version", 8)
             .putString("llm_provider", c.provider.name)
             .putString("gemini_key", encryptCached("gemini_key", c.geminiApiKey, prefs.getString("gemini_key", "") ?: ""))
             .putString("openai_key", encryptCached("openai_key", c.openaiApiKey, prefs.getString("openai_key", "") ?: ""))
@@ -272,6 +304,17 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)
             .putBoolean("enable_window_only_screenshot", c.enableWindowOnlyScreenshot)
             .putString("extra_sensitive_packages", c.extraSensitivePackages)
+            .putString("local_gguf_path", c.localGgufModelPath)
+            .putString("local_gguf_name", c.localGgufFileName)
+            .putLong("local_gguf_size", c.localGgufSizeBytes)
+            .putString("local_gguf_uri", c.localGgufSourceUri)
+            .putString("local_mmproj_path", c.localMmprojPath)
+            .putString("local_mmproj_name", c.localMmprojFileName)
+            .putInt("local_ctx", c.localContextSize)
+            .putInt("local_threads", c.localThreads)
+            .putInt("local_max_tokens", c.localMaxTokens)
+            .putFloat("local_temp", c.localTemperature)
+            .putInt("local_gpu_layers", c.localGpuLayers)
             .apply()
     }
 }

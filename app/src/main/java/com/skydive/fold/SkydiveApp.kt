@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.fold.FoldDisplayManager
 import com.skydive.fold.core.live.GeminiLiveEngine
+import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.memory.MemoryDatabase
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
@@ -53,6 +54,12 @@ class SkydiveApp : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             SkydiveHttpClient.evictIdleConnections()
         }
+        LocalGgufRuntime.onTrimMemory(level)
+    }
+
+    override fun onTerminate() {
+        LocalGgufRuntime.onShutdown()
+        super.onTerminate()
     }
 
     companion object {

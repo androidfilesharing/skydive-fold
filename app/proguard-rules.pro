@@ -2,6 +2,7 @@
 -keep class com.skydive.fold.core.** { *; }
 -keep class com.skydive.fold.service.** { *; }
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.skydive.fold.core.llm.LlamaNative { *; }
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
 -keepclasseswithmembers,includedescriptorclasses class org.jni_zero.** {

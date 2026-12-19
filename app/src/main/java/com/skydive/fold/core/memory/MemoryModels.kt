@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 enum class ExecutionTier(val badge: String) {
     LOCAL_FAST("LOCAL"),
     LOCAL_NPU("NPU 4B"),
+    LOCAL_GGUF("GGUF"),
     CLOUD_FRONTIER("CLOUD"),
     CLOUD_FALLBACK("FALLBACK"),
     CLOUD_VISUAL_FALLBACK("UI-TARS")
