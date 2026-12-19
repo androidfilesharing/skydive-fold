@@ -318,6 +318,7 @@ class GeminiLiveEngine(
 
     private var cursorClearJob: Job? = null
     private var voiceStopJob: Job? = null
+    private var coPilotVoiceWakeJob: Job? = null
     private var transientNoticeJob: Job? = null
 
     @Volatile
@@ -956,6 +957,8 @@ class GeminiLiveEngine(
         cursorClearJob = null
         voiceStopJob?.cancel()
         voiceStopJob = null
+        coPilotVoiceWakeJob?.cancel()
+        coPilotVoiceWakeJob = null
         transientNoticeJob?.cancel()
         transientNoticeJob = null
         pendingConfirmDeferred?.complete(false)
@@ -1403,6 +1406,29 @@ class GeminiLiveEngine(
                         suppressPostToolAudio = false
                         suppressUnpromptedTurn = false
                     }
+
+                    // Zero-Lag Direct Voice Wakeup for Frontier Visual Co-Pilot:
+                    // If Frontier AgentOrchestrator is currently suspended in `await_change` ("Giliranmu!") and the user
+                    // speaks a turn cue or hint ("Ayo giliranmu", "Aku sudah buka dua kartu"), wake the Frontier Brain
+                    // directly once speech pauses (~480ms) even if gemini-4-live forgets to call steer_autonomous_task!
+                    if (isAutonomousTaskActiveFlag && SkydiveApp.instance.orchestrator.isWaitingForScreenChange()) {
+                        coPilotVoiceWakeJob?.cancel()
+                        val wakeEpoch = userTurnEpoch
+                        coPilotVoiceWakeJob = scope.launch {
+                            delay(480L)
+                            if (userTurnEpoch == wakeEpoch &&
+                                isAutonomousTaskActiveFlag &&
+                                SkydiveApp.instance.orchestrator.isWaitingForScreenChange() &&
+                                lastUserTurnText.length >= 3 &&
+                                !LiveSpeechPolicy.parseCancelTaskCommand(lastUserTurnText) &&
+                                LiveSpeechPolicy.parseStopListeningCommand(lastUserTurnText) == null
+                            ) {
+                                Log.i("SkydiveLive", "Direct Voice Wakeup -> Frontier Co-Pilot: '$lastUserTurnText'")
+                                suppressPostToolAudio = true
+                                SkydiveApp.instance.orchestrator.injectSteering(lastUserTurnText)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1773,11 +1799,10 @@ class GeminiLiveEngine(
                 }
             }
             val hasUiTreeRefresh = rawResults.any { it.startsWith("UI_TREE_UPDATED:") }
-            val hasDelegatedStart = executedTools.any { it.first == "delegate_autonomous_task" }
-            val quietInteractiveFocus = interactiveWatchActive &&
-                !LiveSpeechPolicy.userExpectsVerbalAnswer(lastUserTurnText) &&
-                executedTools.none { it.first == "set_interactive_watch_mode" }
-            val shouldSilence = blockedUnrequestedAction || pureOpenScopeCompleted || hasUiTreeRefresh || quietInteractiveFocus || (
+            val hasDelegatedStart = executedTools.any {
+                it.first == "delegate_autonomous_task" || it.first == "set_interactive_watch_mode"
+            }
+            val shouldSilence = blockedUnrequestedAction || pureOpenScopeCompleted || hasUiTreeRefresh || (
                 !hasDelegatedStart &&
                     includeTranscriptionInSetup &&
                     LiveSpeechPolicy.shouldSilencePostToolChatter(
@@ -1915,27 +1940,27 @@ class GeminiLiveEngine(
                 val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
                 if (!enabled) {
                     revokeInteractiveWatchLease("Model disabled interactive watch")
+                    cancelAutonomousTask("Mode kolaborasi interaktif dimatikan")
                     return "Mode pantau & kolaborasi interaktif dimatikan."
                 }
-                val curSnap = latestSnapshot ?: executor.captureSnapshot(includeScreenshot = true, forceFresh = true).also { updateLatestSnapshot(it) }
+                val curSnap = latestSnapshot ?: executor.captureSnapshot(includeScreenshot = false, forceFresh = true)
                 val pkg = curSnap.packageName.ifBlank { "unknown" }
                 val goal = (args["goal"]?.jsonPrimitive?.contentOrNull ?: lastUserTurnText).trim()
                 val cond = args["watch_condition"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     .ifBlank { "perubahan kondisi/giliran di layar" }
-                val label = args["status_label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                interactiveWatchActive = true
-                interactiveWatchPackage = pkg
-                interactiveWatchGoal = goal
-                interactiveWatchCondition = cond
-                pendingExternalVisualMotion = false
-                lastInteractivePulseAtMs = System.currentTimeMillis()
-                if (label.isNotBlank()) {
-                    _state.update { it.copy(aiTranscript = label, toolStatus = label) }
+                revokeInteractiveWatchLease("Delegated to Frontier Visual Co-Pilot")
+                if (!cfg.hasCloudCredentials) {
+                    return "Kredensial Cloud Frontier belum diatur di Setelan."
                 }
-                Log.i("SkydiveLive", "INTERACTIVE WATCH LEASE ACTIVE on pkg=$pkg goal='$goal' cond='$cond'")
-                "INTERACTIVE_WATCH_ACTIVE: Mode pantau & kolaborasi real-time aktif pada '$pkg' untuk '$goal' (pemicu visual: '$cond'). " +
-                    "Sky otomatis memantau setiap frame perubahan visual layar tanpa perlu disuruh 'lanjut' berulang. Gunakan update_status_bubble untuk status singkat tanpa banyak bicara.\n" +
-                    buildScreenContextString(curSnap, includeApps = false)
+                Log.i("SkydiveLive", "DELEGATING INTERACTIVE WATCH TO FRONTIER 1080PX BRAIN on pkg=$pkg goal='$goal' cond='$cond'")
+                launchDelegatedAutonomousTask(
+                    goal = goal,
+                    appHint = pkg,
+                    maxStepsOverride = 90,
+                    interactiveCoPilot = true,
+                    watchCondition = cond,
+                    lockedPackage = pkg
+                )
             }
 
             "update_status_bubble" -> {
@@ -2490,9 +2515,9 @@ class GeminiLiveEngine(
                 }
                 if (resolved.first != DeepIntentKind.SETTINGS_PAGE &&
                     includeTranscriptionInSetup &&
-                    !LiveSpeechPolicy.isTypeOrSearchAuthorized(
+                    !LiveSpeechPolicy.isExternalDeepActionAuthorized(
                         userUtterance = lastUserTurnText,
-                        textOrQuery = rawQuery,
+                        queryOrUri = rawQuery,
                         recentUserTurns = snapshotRecentUserTurns(),
                         memoryFactValues = getSavedMemoryFactValues()
                     )
@@ -2764,7 +2789,10 @@ class GeminiLiveEngine(
     private fun launchDelegatedAutonomousTask(
         goal: String,
         appHint: String?,
-        maxStepsOverride: Int?
+        maxStepsOverride: Int?,
+        interactiveCoPilot: Boolean = false,
+        watchCondition: String? = null,
+        lockedPackage: String? = null
     ): String {
         // Auto-cancel any previous delegated task cleanly before starting a fresh one
         if (isAutonomousTaskActiveFlag || delegatedTaskJob?.isActive == true) {
@@ -2781,8 +2809,8 @@ class GeminiLiveEngine(
             it.copy(
                 status = LiveConnectionStatus.ACTING,
                 isAutonomousTaskActive = true,
-                toolStatus = "Agen $providerLabel · Memulai...",
-                delegatedProgressLabel = goal.take(80)
+                toolStatus = if (interactiveCoPilot) "Co-Pilot $providerLabel · Memantau..." else "Agen $providerLabel · Memulai...",
+                delegatedProgressLabel = if (interactiveCoPilot) "" else goal.take(80)
             )
         }
 
@@ -2792,16 +2820,20 @@ class GeminiLiveEngine(
                     goal = goal,
                     appHint = appHint,
                     maxStepsOverride = maxStepsOverride,
+                    interactiveCoPilot = interactiveCoPilot,
+                    watchCondition = watchCondition,
+                    lockedPackage = lockedPackage,
                     onMilestone = { m ->
                         lastActivityAtMs = System.currentTimeMillis()
                         delegatedProgressSummary = "Langkah ${m.step}/${m.maxSteps}: ${m.headline}"
                         if (_state.value.isActive && isAutonomousTaskActiveFlag) {
+                            val isWaitingPill = interactiveCoPilot && m.headline == m.detail
                             _state.update {
                                 it.copy(
                                     status = LiveConnectionStatus.ACTING,
                                     isAutonomousTaskActive = true,
-                                    toolStatus = "[${m.step}/${m.maxSteps}] ${m.headline}",
-                                    delegatedProgressLabel = m.detail.take(100)
+                                    toolStatus = if (isWaitingPill) m.headline else "[${m.step}/${m.maxSteps}] ${m.headline}",
+                                    delegatedProgressLabel = if (interactiveCoPilot) "" else m.detail.take(100)
                                 )
                             }
                         }
@@ -3131,10 +3163,10 @@ class GeminiLiveEngine(
                     }
                 }
 
-                // Reactive Visual Settle Watcher: when an ongoing interactive collaboration/watch lease is active,
-                // wake the brain silently ~620ms after screen activity settles so Sky acts on its turn/condition automatically!
+                // In delegated Frontier Co-Pilot mode, AgentOrchestrator directly drives reactive visual wakeups
+                // via MediaProjectionVisionEngine.awaitExternalVisualChangeAndSettle (zero clientContent audio pollution!).
                 val nowAfter = System.currentTimeMillis()
-                if (isInteractiveWatchAuthorizedNow() &&
+                if (false && isInteractiveWatchAuthorizedNow() &&
                     pendingExternalVisualMotion &&
                     !isExecutingTool &&
                     !isAutonomousTaskActiveFlag &&
@@ -4014,10 +4046,11 @@ class GeminiLiveEngine(
 
         val delegationRule = if (autonomousEnabled) {
             """
-1. **DUAL-ENGINE ARCHITECTURE (YOUR #1 SUPERPOWER — USE IT SMARTLY!):**
-   - **YOU (Voice Shell):** Handle natural conversation, visual Q&A (`inspect_screen`), and **instant 1–2 step actions** directly (`open_app` alone, `device_control` volume/torch/wifi/bt/brightness/alarm/get_storage/get_battery, `deep_action` including `settings_page` (`device_care`, `ram`, `storage`, `battery`, `display`, `apps`), single `swipe_screen`, `system_key`, `pinch_zoom`, `guide_highlight`, or 1 obvious tap already visible on screen).
-   - **AUTONOMOUS FRONTIER AGENT (`delegate_autonomous_task` powered by $autonomousBrainName + 1080px HD Vision + Self-Verification):** For ANY **3+ step, multi-menu, or cross-app workflow** — including **smartphone optimization & troubleshooting** ("perbaiki fitur Panel Edge yang hilang", "bersihkan RAM & cek sampah di Perawatan perangkat", "cari aplikasi/file lama tidak terpakai di File Saya lalu catat di Samsung Notes", "cek perlindungan baterai & batas latar belakang"), **creative tasks** (IG Story), **shopping/price comparisons**, **messaging**, or **route research** — IMMEDIATELY call `delegate_autonomous_task(goal, app_hint)` instead of clicking 6–9 steps slowly yourself!
-   - While the Autonomous Agent runs, you stay live on voice! If the user gives a mid-flight correction ("pilih yang warna hitam aja"), call `steer_autonomous_task(instruction)`. If they ask "udah sampai mana?", call `get_autonomous_status()`. If they say cancel/stop, call `cancel_autonomous_task()`.
+1. **DUAL-ENGINE ARCHITECTURE (YOUR #1 SUPERPOWER — ALWAYS ROUTE VISUAL/SPATIAL & MULTI-STEP WORK TO THE FRONTIER BRAIN!):**
+   - **YOU (Voice Shell):** Handle natural conversation, visual Q&A (`inspect_screen`), and **instant 1-step mechanical actions** (`open_app` alone, `device_control` volume/torch/wifi/bt/brightness/alarm/get_storage/get_battery, `deep_action` when explicitly requested, single `swipe_screen`, `system_key`, `pinch_zoom`, `guide_highlight`, or 1 obvious labeled button tap). **NEVER try to play visual/spatial games or canvases directly with `tap_xy` yourself!**
+   - **INTERACTIVE VISUAL CO-PILOT (`set_interactive_watch_mode` powered by $autonomousBrainName 1080px Multi-Frame Thinking Brain + 30 FPS MediaProjection):** Whenever the user asks to **play an interactive/visual game, take turns on a screen, collaborate back-and-forth, or continuously watch a visual condition** ("bermain denganku sebagai...", "sekarang giliranku lalu giliranmu", "pantau layar ini dan bertindak setiap..."), IMMEDIATELY call `set_interactive_watch_mode(enabled=true, goal=..., watch_condition=...)` on the VERY FIRST TURN!
+   - **AUTONOMOUS FRONTIER AGENT (`delegate_autonomous_task` powered by $autonomousBrainName + 1080px HD Vision + Self-Verification):** For ANY **3+ step, spatial canvas, multi-menu, or cross-app workflow** — including smartphone optimization, note-writing reports, creative editors (IG Story), shopping comparisons, messaging, or navigation — IMMEDIATELY call `delegate_autonomous_task(goal, app_hint)`!
+   - While the Frontier Agent / Co-Pilot is running, you stay live on voice! If the user gives a turn cue or mid-flight hint ("sekarang giliranmu", "pilih bagian kiri"), IMMEDIATELY forward it via `steer_autonomous_task(instruction)` (NEVER call `tap_xy` or `deep_action` while Co-Pilot is active!). If they ask status, call `get_autonomous_status()`. If they say stop/batal/selesai, call `cancel_autonomous_task()`.
             """.trimIndent()
         } else {
             """

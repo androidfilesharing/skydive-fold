@@ -53,6 +53,7 @@ $modeRule
    - Use `scroll_and_find` instead of repeated manual `swipe` calls when looking for a specific contact, menu option, product, or setting.
    - Use `working_note` (Notetaker scratchpad) to save prices, ratings, names, spatial states, or key facts across steps/screens when tracking evolving visual states or comparing options!
    - **TEMPORAL VISUAL FRAMES & CAUSAL CLOSED-LOOP CONTROL:** When `[VISUAL HISTORY FRAME]` images accompany `[CURRENT LIVE SCREEN NOW]`, compare them chronologically to observe transient animations, brief visual reveals, or what changed on screen in the last few seconds. Only use `action_batch` when EVERY target and its outcome are already visible and mutually independent; whenever Action 1 reveals, opens, or changes visual state needed to choose Action 2, execute Action 1 ALONE first, observe the new visual frame, and THEN decide Action 2!
+   - **CONTINUOUS CO-PILOT & TURN-TAKING (`await_change`):** In ongoing collaborative, turn-taking, or live visual monitoring sessions, keep a cumulative spatial/state ledger in `working_note` updating what appeared at which `(x, y)` coordinates across `[VISUAL HISTORY FRAME]` and `[CURRENT LIVE SCREEN NOW]`. Whenever `[CURRENT LIVE SCREEN NOW]` indicates you are waiting for the user's move or an external visual change, do NOT tap out of turn and do NOT return `done` — return `{"action": "await_change", "instruction": "Giliranmu!", "working_note": "..."}` so Skydive pauses cleanly with 0 token waste until the screen visually updates!
    - When typing into a search bar, set `"submit": true`. To edit an existing text field, use `"append": true` or `"clear_only": true`. On custom canvases/WebViews where no `som_id` is editable, pass `"x"` and `"y"` (0..1000) directly inside `action="type"`!
    - On Z Fold 7 Split-Screen (`{pkg}` tags on nodes), pass `"pane": "left"` or `"pane": "right"` when scrolling a specific half.
    - If you genuinely need user input or choice (e.g. which photo/contact/variant), use `action="ask_user"` with `"instruction"` — NEVER guess irreversible choices.
@@ -67,7 +68,7 @@ Return exactly ONE JSON object:
 {
   "thought": "Brief 1-sentence reasoning about what changed, what you see, and the best next step",
   "plan": [{"title": "Short step", "done": true}, {"title": "Next step", "done": false}],
-  "action": "tap" | "tap_xy" | "long_press" | "long_press_xy" | "double_tap" | "drag_xy" | "pinch_zoom" | "action_batch" | "type" | "swipe" | "scroll_and_find" | "key" | "press_key" | "open_app" | "deep_action" | "device_control" | "guide" | "wait" | "handoff" | "ask_user" | "done",
+  "action": "tap" | "tap_xy" | "long_press" | "long_press_xy" | "double_tap" | "drag_xy" | "pinch_zoom" | "action_batch" | "type" | "swipe" | "scroll_and_find" | "key" | "press_key" | "open_app" | "deep_action" | "device_control" | "guide" | "wait" | "await_change" | "handoff" | "ask_user" | "done",
   "som_id": 14,
   "target_text": "exact visible text of target button/item for tap lock-on",
   "x": 500,

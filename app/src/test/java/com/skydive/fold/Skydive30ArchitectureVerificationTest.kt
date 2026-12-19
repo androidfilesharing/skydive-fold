@@ -168,6 +168,30 @@ class Skydive30ArchitectureVerificationTest {
 
         // 7. Quiet HUD status bubble is treated as a silent pure action tool
         assertTrue(LiveSpeechPolicy.isPureActionTool("update_status_bubble"))
+
+        // 8. "buka game 234" is recognized as a pure single-shot app launch (prevents 3x repeated open_app!)
+        assertTrue(
+            LiveSpeechPolicy.isPureOpenAppUtterance(
+                userUtterance = "buka game 234",
+                openedAppName = "2 3 4 Player Games",
+                openedPackage = "com.MalyaWka.PartyGamesPALS"
+            )
+        )
+
+        // 9. External deep_action guard hard-blocks out-of-nowhere Bidi audio hallucinations
+        //    (e.g. web_search("best beginner books for digital marketing") during gameplay!)
+        assertFalse(
+            LiveSpeechPolicy.isExternalDeepActionAuthorized(
+                userUtterance = "Aku sudah membuka dua kartu, sekarang giliranmu.",
+                queryOrUri = "best beginner books for digital marketing"
+            )
+        )
+        assertTrue(
+            LiveSpeechPolicy.isExternalDeepActionAuthorized(
+                userUtterance = "Cari di Google buku digital marketing terbaik untuk pemula",
+                queryOrUri = "best beginner books for digital marketing"
+            )
+        )
     }
 
     @Test
@@ -177,11 +201,10 @@ class Skydive30ArchitectureVerificationTest {
         assertEquals(1080, coverDims.first)
         assertEquals(2520, coverDims.second)
 
-        // Z Fold 7 Unfolded 8.0" screen (1968x2184) -> scales short edge to 1080 with even dimensions (1080x1198)
-        val unfoldedDims = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(1968, 2184)
-        assertEquals(1080, unfoldedDims.first)
-        assertEquals(0, unfoldedDims.second % 2)
-        assertTrue(unfoldedDims.second in 1196..1200)
+        // Z Fold 7 Unfolded 8.0" landscape screen (2184x1968) -> preserves landscape 1198x1080 (never portrait!)
+        val unfoldedLandscape = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(2184, 1968)
+        assertTrue("Unfolded 2184x1968 must preserve width > height!", unfoldedLandscape.first > unfoldedLandscape.second)
+        assertEquals(1080, unfoldedLandscape.second)
 
         // 12x12 (144-cell) Spatial Luminance Signature:
         // Static screen -> hasMeaningfulChange == false
@@ -190,13 +213,21 @@ class Skydive30ArchitectureVerificationTest {
         val sameDiff = sigA.diffAgainst(sigA)
         assertFalse(sameDiff.hasMeaningfulChange)
 
-        // Single localized cell change (~0.7% of screen, e.g. small corner turn highlight or single element state change)
+        // Overlay exclusion mask: Sky's own Top-Center Orb (row 1, col 6) pulsing must NOT trigger motion!
+        val orbPulseCells = baseCells.copyOf()
+        val orbIdx = 1 * 12 + 6
+        orbPulseCells[orbIdx] = 210
+        val sigOrb = com.skydive.fold.core.perception.VisualSignature144(orbPulseCells, "abcd1234")
+        val mask = BooleanArray(144).apply { this[orbIdx] = true }
+        assertFalse("Sky's own masked Orb/HUD animation must NOT trigger false motion!", sigOrb.diffAgainst(sigA, mask).hasMeaningfulChange)
+
+        // Single localized cell change outside mask (~0.7% of screen, e.g. corner turn highlight or element flip)
         val changedCells = baseCells.copyOf()
         val targetRow = 10
         val targetCol = 1
         changedCells[targetRow * 12 + targetCol] = 195 // +75 luminance delta in 1 localized cell
         val sigB = com.skydive.fold.core.perception.VisualSignature144(changedCells, "abcd1235")
-        val localDiff = sigB.diffAgainst(sigA)
+        val localDiff = sigB.diffAgainst(sigA, mask)
         assertTrue("12x12 spatial tracker must detect a single localized cell change!", localDiff.hasMeaningfulChange)
         assertEquals(75, localDiff.maxCellDelta)
         assertEquals(1, localDiff.changedCellsCount)

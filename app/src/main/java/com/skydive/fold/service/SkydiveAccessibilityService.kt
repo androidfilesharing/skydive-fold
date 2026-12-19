@@ -198,6 +198,9 @@ class SkydiveAccessibilityService :
             }
         )
 
+        SkydiveApp.instance.mediaProjectionEngine.setOverlayExclusionBoundsProvider {
+            computeLiveOverlayExclusionRectsNorm()
+        }
         // Dismiss any lingering "Mode m-Banking" reminder notification now that Accessibility is back ON!
         cancelBankingModeNotification()
         orbHiddenForBankingApp = false
@@ -224,6 +227,7 @@ class SkydiveAccessibilityService :
         SkydiveApp.instance.liveEngine.stopSession("Service unbound")
         SkydiveApp.instance.liveEngine.attachBridge(null, { _, _ -> }, {}, { _, _, _ -> })
         SkydiveApp.instance.orchestrator.attachBridge(null)
+        SkydiveApp.instance.mediaProjectionEngine.setOverlayExclusionBoundsProvider(null)
         WakeWordForegroundService.stop(applicationContext)
         MediaProjectionVisionService.stop(applicationContext)
         AccessibilityShortcutHelper.requestTilesRefresh(applicationContext)
@@ -806,15 +810,71 @@ class SkydiveAccessibilityService :
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
-        // Position Quick Drawer near top-center below Orb when keyboard-focusable so Samsung Keyboard NEVER covers input!
-        val newGravity = if (effectiveFocusable) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
-        val newY = if (effectiveFocusable) (getTopSafeOrbY() + getOrbSizePx() + dpToPx(14)) else 0
+        // Position HUD pill & Quick Drawer near top-center below Orb whenever Quick Drawer is open OR
+        // when an autonomous/interactive visual session is active so the center of the screen is NEVER covered!
+        val keepCenterUnobstructed = effectiveFocusable ||
+            SkydiveApp.instance.liveEngine.isAutonomousTaskActive() ||
+            SkydiveApp.instance.orchestrator.uiState.value.phase in setOf(AgentPhase.THINKING, AgentPhase.ACTING)
+        val newGravity = if (keepCenterUnobstructed) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
+        val newY = if (keepCenterUnobstructed) (getTopSafeOrbY() + getOrbSizePx() + dpToPx(10)) else 0
         if (params.flags != newFlags || params.gravity != newGravity || params.y != newY) {
             params.flags = newFlags
             params.gravity = newGravity
             params.y = newY
             runCatching { wm.updateViewLayout(v, params) }
         }
+    }
+
+    /**
+     * Returns normalized (0..1000) bounding boxes of Sky's own floating UI overlays (Orb, Caption HUD pill,
+     * and active Gliding Cursor) so MediaProjection's 12x12 motion detector NEVER mistakes our own UI
+     * animations for external user/app screen changes!
+     */
+    private fun computeLiveOverlayExclusionRectsNorm(): List<NodeRect> {
+        val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
+        val sw = geom.widthPx.coerceAtLeast(1)
+        val sh = geom.heightPx.coerceAtLeast(1)
+        val out = ArrayList<NodeRect>(3)
+
+        orbView?.takeIf { it.isShown && it.width > 0 && it.height > 0 }?.let { v ->
+            val loc = IntArray(2)
+            runCatching {
+                v.getLocationOnScreen(loc)
+                out.add(
+                    NodeRect(
+                        left = ((loc[0] * 1000) / sw).coerceIn(0, 1000),
+                        top = ((loc[1] * 1000) / sh).coerceIn(0, 1000),
+                        right = (((loc[0] + v.width) * 1000) / sw).coerceIn(0, 1000),
+                        bottom = (((loc[1] + v.height) * 1000) / sh).coerceIn(0, 1000)
+                    )
+                )
+            }
+        }
+        captionView?.takeIf { it.isShown && it.width > 0 && it.height > 0 }?.let { v ->
+            val loc = IntArray(2)
+            runCatching {
+                v.getLocationOnScreen(loc)
+                out.add(
+                    NodeRect(
+                        left = ((loc[0] * 1000) / sw).coerceIn(0, 1000),
+                        top = ((loc[1] * 1000) / sh).coerceIn(0, 1000),
+                        right = (((loc[0] + v.width) * 1000) / sw).coerceIn(0, 1000),
+                        bottom = (((loc[1] + v.height) * 1000) / sh).coerceIn(0, 1000)
+                    )
+                )
+            }
+        }
+        SkydiveApp.instance.orchestrator.uiState.value.visualAnnotation?.tapPointNorm?.let { (cx, cy) ->
+            out.add(
+                NodeRect(
+                    left = (cx - 48).coerceIn(0, 1000),
+                    top = (cy - 48).coerceIn(0, 1000),
+                    right = (cx + 48).coerceIn(0, 1000),
+                    bottom = (cy + 48).coerceIn(0, 1000)
+                )
+            )
+        }
+        return out
     }
 
     private fun detachCaptionView() {
@@ -1605,6 +1665,7 @@ class SkydiveAccessibilityService :
         // Any UI-mutating action immediately invalidates the screenshot cache so post-action
         // verification NEVER sees a stale pre-action frame!
         if (action !is AgentAction.Wait &&
+            action !is AgentAction.AwaitScreenChange &&
             action !is AgentAction.GuideHighlight &&
             action !is AgentAction.RequestSecureHandoff &&
             action !is AgentAction.AskUser &&
@@ -1951,6 +2012,7 @@ class SkydiveAccessibilityService :
             }
 
             is AgentAction.GuideHighlight,
+            is AgentAction.AwaitScreenChange,
             is AgentAction.RequestSecureHandoff,
             is AgentAction.AskUser,
             is AgentAction.UnknownAction,

@@ -445,7 +445,8 @@ object LiveSpeechPolicy {
     private val openAppFillerWords = setOf(
         "coba", "tolong", "halo", "hai", "sky", "skydive", "buka", "bukain", "bukakan",
         "open", "launch", "jalankan", "masuk", "pindah", "ke", "aplikasi", "app",
-        "sekarang", "dong", "ya", "aja", "saja", "dong", "nih", "deh", "dulu", "bukan"
+        "game", "games", "permainan", "gim",
+        "sekarang", "dong", "ya", "aja", "saja", "nih", "deh", "dulu", "bukan"
     )
 
     /**
@@ -541,6 +542,37 @@ object LiveSpeechPolicy {
         return true
     }
 
+    private val explicitExternalDeepActionVerbRegex = Regex(
+        "\\b(cari\\w*|search|find|google|browsing|web|url|link|website|http|youtube|yt|spotify|lagu|musik|video|" +
+            "shopee|tokopedia|tokped|beli|belanja|harga|maps|peta|rute\\w*|navigasi|arah\\w*|pulang|alamat\\w*|" +
+            "play\\s*store|install|unduh|download|wa|whatsapp|chat\\s+ke|hubungi)\\b"
+    )
+
+    /**
+     * Strict guard for external `deep_action` launches (web_search, youtube_search, shopee_search, etc.)
+     * that leave the current foreground app: blocks Bidi audio-model hallucinations like
+     * `web_search("best beginner books for digital marketing")` when the user only said
+     * `"Aku sudah membuka dua kartu, sekarang giliranmu."`!
+     */
+    fun isExternalDeepActionAuthorized(
+        userUtterance: String,
+        queryOrUri: String,
+        recentUserTurns: List<String> = emptyList(),
+        memoryFactValues: List<String> = emptyList()
+    ): Boolean {
+        if (!isTypeOrSearchAuthorized(userUtterance, queryOrUri, recentUserTurns, memoryFactValues)) return false
+        val combinedContext = normalizeSpeech(
+            (listOf(userUtterance) + recentUserTurns.takeLast(2) + memoryFactValues).joinToString(" ")
+        )
+        if (explicitExternalDeepActionVerbRegex.containsMatchIn(combinedContext)) return true
+        val queryTokens = normalizeSpeech(queryOrUri).split(" ").filter { it.length >= 4 }
+        if (queryTokens.isEmpty()) return false
+        val contextTokens = combinedContext.split(" ").filter { it.length >= 4 }.toSet()
+        return queryTokens.any { qt ->
+            contextTokens.any { ct -> ct == qt || ct.contains(qt) || qt.contains(ct) }
+        }
+    }
+
     private val appSynonymGroups: List<Set<String>> = listOf(
         setOf("whatsapp", "wa", "watsap", "whatsap"),
         setOf("instagram", "ig", "insta"),
@@ -592,9 +624,12 @@ object LiveSpeechPolicy {
             .split(" ")
             .filter { it.isNotBlank() && it !in setOf("com", "android", "app", "id", "mobile", "pro") }
             .toMutableSet()
-        // Add space-joined form ("cap cut" <-> "capcut", "my files" <-> "myfiles")
-        val joined = normalizeSpeech(appName).replace(" ", "")
+        // Add space-joined form & 2/3-token prefix joins ("cap cut" <-> "capcut", "2 3 4 Player" <-> "234")
+        val nameWords = normalizeSpeech(appName).split(" ").filter { it.isNotBlank() }
+        val joined = nameWords.joinToString("")
         if (joined.length >= 3) rawTokens.add(joined)
+        if (nameWords.size >= 2) rawTokens.add(nameWords.take(2).joinToString(""))
+        if (nameWords.size >= 3) rawTokens.add(nameWords.take(3).joinToString(""))
         val synGroup = appSynonymGroups.firstOrNull { grp ->
             rawTokens.any { t -> t in grp || grp.any { g -> g.length >= 4 && t.contains(g) } }
         }

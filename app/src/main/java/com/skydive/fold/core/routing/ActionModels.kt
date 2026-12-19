@@ -278,6 +278,11 @@ sealed interface AgentAction {
         override val label: String = reason
     ) : AgentAction
 
+    data class AwaitScreenChange(
+        val statusLabel: String = "Giliranmu!",
+        override val label: String = statusLabel
+    ) : AgentAction
+
     data class Done(
         val answer: String,
         override val label: String = answer

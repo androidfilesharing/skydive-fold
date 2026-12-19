@@ -182,9 +182,9 @@ class ThreeTierMemoryManager(
      */
     fun saveWorkingNote(key: String, value: String): Boolean {
         val k = key.trim().take(60)
-        val v = value.trim().take(340)
+        val v = value.trim().take(1_200)
         if (k.isEmpty() || v.isEmpty()) return false
-        if (!isSafeMemoryWrite(k, v, maxValueLength = 360)) return false
+        if (!isSafeMemoryWrite(k, v, maxValueLength = 1_250)) return false
         val now = System.currentTimeMillis()
         synchronized(workingNotes) {
             workingNotes.entries.removeIf { (now - it.value.updatedAtMs) > SESSION_TTL_MS }

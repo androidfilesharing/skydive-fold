@@ -77,6 +77,9 @@ data class DelegatedTaskResult(
 private data class DelegatedRunConfig(
     val appHint: String? = null,
     val maxStepsOverride: Int? = null,
+    val interactiveCoPilot: Boolean = false,
+    val watchCondition: String? = null,
+    val lockedPackage: String? = null,
     val onMilestone: (DelegatedMilestone) -> Unit,
     val onConfirmSensitive: suspend (ActionRiskLevel, String, String, AgentAction, ScreenSnapshot) -> Boolean,
     val onSecureHandoff: suspend (String) -> Boolean
@@ -95,6 +98,8 @@ class AgentOrchestrator(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var activeJob: Job? = null
     private var confirmationGate: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var steeringWakeGate: CompletableDeferred<Unit>? = null
     private var handoffResumeGate: CompletableDeferred<Boolean>? = null
     @Volatile
     private var localNpuBackoffUntilMs: Long = 0L
@@ -379,12 +384,15 @@ class AgentOrchestrator(
         }
     }
 
+    fun isWaitingForScreenChange(): Boolean = steeringWakeGate != null
+
     fun injectSteering(note: String) {
         val clean = note.trim()
         if (clean.isEmpty()) return
         val phase = _uiState.value.phase
-        if (phase == AgentPhase.THINKING || phase == AgentPhase.ACTING) {
+        if (phase == AgentPhase.THINKING || phase == AgentPhase.ACTING || steeringWakeGate != null) {
             memory.injectMidTaskSteering(clean)
+            steeringWakeGate?.complete(Unit)
             _uiState.update {
                 it.copy(
                     statusHeadline = "Arahan baru diterima",
@@ -457,6 +465,9 @@ class AgentOrchestrator(
         goal: String,
         appHint: String? = null,
         maxStepsOverride: Int? = null,
+        interactiveCoPilot: Boolean = false,
+        watchCondition: String? = null,
+        lockedPackage: String? = null,
         onMilestone: (DelegatedMilestone) -> Unit,
         onConfirmSensitive: suspend (ActionRiskLevel, String, String, AgentAction, ScreenSnapshot) -> Boolean,
         onSecureHandoff: suspend (String) -> Boolean
@@ -469,9 +480,13 @@ class AgentOrchestrator(
         // Cancel any lingering Classic job without touching Gemini Live!
         activeJob?.cancel()
         activeJob = null
+        val maxCap = if (interactiveCoPilot) 120 else 35
         val delegatedCfg = DelegatedRunConfig(
             appHint = appHint?.trim()?.takeIf { it.isNotBlank() },
-            maxStepsOverride = maxStepsOverride?.coerceIn(3, 35),
+            maxStepsOverride = maxStepsOverride?.coerceIn(3, maxCap) ?: if (interactiveCoPilot) 90 else null,
+            interactiveCoPilot = interactiveCoPilot,
+            watchCondition = watchCondition?.trim()?.takeIf { it.isNotBlank() },
+            lockedPackage = lockedPackage?.trim()?.takeIf { it.isNotBlank() },
             onMilestone = onMilestone,
             onConfirmSensitive = onConfirmSensitive,
             onSecureHandoff = onSecureHandoff
@@ -496,12 +511,18 @@ class AgentOrchestrator(
         if (delegated == null) {
             runCatching { com.skydive.fold.SkydiveApp.instance.voiceController.pauseForAgentExecution() }
         }
-        val enrichedGoal = if (!delegated?.appHint.isNullOrBlank() &&
+        val baseGoal = if (!delegated?.appHint.isNullOrBlank() &&
             !command.contains(delegated!!.appHint!!, ignoreCase = true)
         ) {
             "$command (aplikasi terkait: ${delegated.appHint})"
         } else {
             command
+        }
+        val enrichedGoal = if (delegated?.interactiveCoPilot == true) {
+            val condPart = delegated.watchCondition?.let { " | Kondisi/pemicu aktif: $it" }.orEmpty()
+            "[ACTIVE COLLABORATION MODE: Simpan catatan kumulatif posisi & fakta visual dari semua frame ke working_note di setiap langkah. Jika layar menunjukkan sedang menunggu aksi/giliran pengguna, kembalikan action=\"await_change\" dengan instruction=\"Giliranmu!\" — JANGAN tap di luar giliran dan JANGAN done sebelum seluruh sesi selesai!]$condPart — $baseGoal"
+        } else {
+            baseGoal
         }
         memory.startNewTask(enrichedGoal)
         if (delegated == null) {
@@ -886,8 +907,13 @@ class AgentOrchestrator(
                 val payload = llmResp.payload
                 payload.plan?.takeIf { it.isNotEmpty() }?.let { memory.updatePlan(it) }
                 payload.working_note?.takeIf { it.isNotBlank() }?.let { note ->
-                    if (ThreeTierMemoryManager.isSafeMemoryWrite("task_note", note)) {
-                        memory.saveWorkingNote("Catatan Langkah $step", note.take(360))
+                    if (ThreeTierMemoryManager.isSafeMemoryWrite("task_note", note, maxValueLength = 1_250)) {
+                        val key = if (delegated?.interactiveCoPilot == true || note.length > 260) {
+                            "Memori & Status Visual Aktif"
+                        } else {
+                            "Catatan Langkah $step"
+                        }
+                        memory.saveWorkingNote(key, note.take(1_200))
                     }
                 }
                 payload.save_skill?.takeIf { it.name.isNotBlank() && it.steps.isNotBlank() }?.let { sk ->
@@ -977,6 +1003,90 @@ class AgentOrchestrator(
                             stepsExecuted = stepsExecuted,
                             finalSnapshot = snapshot
                         )
+                    }
+
+                    is AgentAction.AwaitScreenChange -> {
+                        val statusPill = action.statusLabel.ifBlank { "Giliranmu!" }.take(56)
+                        identicalActionStreak = 0
+                        lastStepFailedOrNoOp = false
+                        _uiState.update {
+                            it.copy(
+                                phase = AgentPhase.ACTING,
+                                statusHeadline = statusPill,
+                                detailMessage = payload.thought.ifBlank { "Memantau perubahan visual layar..." },
+                                visualAnnotation = null
+                            )
+                        }
+                        delegated?.onMilestone?.invoke(
+                            DelegatedMilestone(
+                                phase = AgentPhase.ACTING,
+                                step = step,
+                                maxSteps = effectiveMaxSteps,
+                                headline = statusPill,
+                                detail = statusPill,
+                                needsVoiceNarration = false
+                            )
+                        )
+                        val waitStartMs = System.currentTimeMillis()
+                        val wakeGate = CompletableDeferred<Unit>()
+                        steeringWakeGate = wakeGate
+                        val lockedPkg = delegated?.lockedPackage
+                        val proj = runCatching { SkydiveApp.instance.mediaProjectionEngine }.getOrNull()
+                        val stillInTargetApp = try {
+                            if (proj != null && proj.isReadyForCapture()) {
+                                proj.awaitExternalVisualChangeAndSettle(
+                                    sinceMs = waitStartMs,
+                                    wakeSignal = wakeGate,
+                                    settleQuietMs = 680L,
+                                    maxWaitMs = 90_000L,
+                                    isStillInTargetApp = {
+                                        if (lockedPkg.isNullOrBlank()) true
+                                        else {
+                                            val curPkg = runSuspendCatching {
+                                                executor.captureSnapshot(includeScreenshot = false, forceFresh = false).packageName
+                                            }.getOrNull().orEmpty()
+                                            curPkg.isBlank() || curPkg == lockedPkg
+                                        }
+                                    }
+                                )
+                            } else {
+                                // Fallback watcher when MediaProjection isn't granted: poll tree/pixel fingerprint cleanly
+                                val deadline = System.currentTimeMillis() + 60_000L
+                                val baseFp = snapshot.stateFingerprint
+                                var stayed = true
+                                while (System.currentTimeMillis() < deadline && !wakeGate.isCompleted) {
+                                    delay(750L)
+                                    val probe = executor.captureSnapshot(
+                                        includeScreenshot = snapshot.nodes.size < 8,
+                                        forceFresh = true,
+                                        drawMarks = false,
+                                        highRes = false
+                                    )
+                                    if (!lockedPkg.isNullOrBlank() && probe.packageName.isNotBlank() && probe.packageName != lockedPkg) {
+                                        stayed = false
+                                        break
+                                    }
+                                    if (probe.stateFingerprint != baseFp) {
+                                        delay(550L)
+                                        break
+                                    }
+                                }
+                                stayed
+                            }
+                        } finally {
+                            steeringWakeGate = null
+                        }
+                        if (!stillInTargetApp) {
+                            return DelegatedTaskResult(
+                                status = DelegatedStatus.COMPLETED,
+                                summary = "Sesi pantau kolaboratif berakhir karena berpindah aplikasi.",
+                                stepsExecuted = stepsExecuted,
+                                finalSnapshot = latestSnap
+                            )
+                        }
+                        lastStepCapturedAtMs = waitStartMs
+                        carriedSnapshot = null
+                        continue
                     }
 
                     is AgentAction.Done -> {
@@ -1851,6 +1961,9 @@ class AgentOrchestrator(
                 durationMs = (payload.duration_ms ?: 1100).coerceIn(250, 5000).toLong(),
                 expectedText = payload.expected_text?.takeIf { it.isNotBlank() },
                 label = payload.instruction ?: "Menunggu layar..."
+            )
+            "await_change", "wait_for_change", "await_user", "yield_turn" -> AgentAction.AwaitScreenChange(
+                statusLabel = payload.instruction?.takeIf { it.isNotBlank() } ?: "Giliranmu!"
             )
             "handoff" -> AgentAction.RequestSecureHandoff(
                 reason = payload.instruction ?: "Diperlukan konfirmasi manual pada layar keamanan."

@@ -71,10 +71,14 @@ class MediaProjectionVisionService : Service() {
                 return START_NOT_STICKY
             }
 
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                wm?.currentWindowMetrics?.bounds
+            } else null
             val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
             val dm = resources.displayMetrics
-            val w = if (geom.widthPx > 0) geom.widthPx else dm.widthPixels
-            val h = if (geom.heightPx > 0) geom.heightPx else dm.heightPixels
+            val w = bounds?.width()?.takeIf { it > 0 } ?: if (geom.widthPx > 0) geom.widthPx else dm.widthPixels
+            val h = bounds?.height()?.takeIf { it > 0 } ?: if (geom.heightPx > 0) geom.heightPx else dm.heightPixels
             SkydiveApp.instance.mediaProjectionEngine.attachMediaProjection(
                 projection = projection,
                 screenWidthPx = w,

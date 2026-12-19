@@ -72,7 +72,7 @@ data class VisualSignature144(
         }
     }
 
-    fun diffAgainst(other: VisualSignature144?): DiffResult {
+    fun diffAgainst(other: VisualSignature144?, excludedCellsMask: BooleanArray? = null): DiffResult {
         if (other == null || other.cells.size != cells.size) {
             return DiffResult(255, cells.size, 0, GRID_DIM - 1, 0, GRID_DIM - 1)
         }
@@ -85,6 +85,9 @@ data class VisualSignature144(
         for (r in 0 until GRID_DIM) {
             for (c in 0 until GRID_DIM) {
                 val idx = r * GRID_DIM + c
+                if (excludedCellsMask != null && idx < excludedCellsMask.size && excludedCellsMask[idx]) {
+                    continue
+                }
                 val d = abs(cells[idx] - other.cells[idx])
                 if (d > maxDelta) maxDelta = d
                 if (d >= CELL_DELTA_THRESHOLD) {
@@ -192,6 +195,8 @@ class MediaProjectionVisionEngine(private val context: Context) {
 
     private val keyframeRing = ArrayDeque<TimedVisualFrame>(MAX_KEYFRAMES)
     private var motionListener: ((TimedVisualFrame) -> Unit)? = null
+    @Volatile
+    private var overlayBoundsProvider: (() -> List<NodeRect>)? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -200,11 +205,38 @@ class MediaProjectionVisionEngine(private val context: Context) {
         }
 
         override fun onCapturedContentResize(width: Int, height: Int) {
-            if (width > 0 && height > 0) {
-                val dm = context.resources.displayMetrics
-                onDisplayGeometryChanged(width, height, dm.densityDpi)
+            // Note: Display posture & orientation resizes are driven exclusively by
+            // SkydiveAccessibilityService.onConfigurationChanged (WindowMetrics source of truth)
+            // so VirtualDisplay never oscillates between transposed width/height!
+        }
+    }
+
+    fun setOverlayExclusionBoundsProvider(provider: (() -> List<NodeRect>)?) {
+        overlayBoundsProvider = provider
+    }
+
+    private fun buildExcludedCellsMask(): BooleanArray? {
+        val rects = runCatching { overlayBoundsProvider?.invoke() }.getOrNull().orEmpty()
+        if (rects.isEmpty()) return null
+        val dim = VisualSignature144.GRID_DIM
+        val mask = BooleanArray(dim * dim)
+        for (rect in rects) {
+            // Pad by 18 norm units so anti-aliased shadow/glow around Sky Orb & HUD pill never triggers false motion
+            val l = (rect.left - 18).coerceIn(0, 1000)
+            val t = (rect.top - 18).coerceIn(0, 1000)
+            val r = (rect.right + 18).coerceIn(0, 1000)
+            val b = (rect.bottom + 18).coerceIn(0, 1000)
+            val cStart = ((l * dim) / 1000).coerceIn(0, dim - 1)
+            val cEnd = ((r * dim) / 1000).coerceIn(0, dim - 1)
+            val rStart = ((t * dim) / 1000).coerceIn(0, dim - 1)
+            val rEnd = ((b * dim) / 1000).coerceIn(0, dim - 1)
+            for (row in rStart..rEnd) {
+                for (col in cStart..cEnd) {
+                    mask[row * dim + col] = true
+                }
             }
         }
+        return mask
     }
 
     fun setMotionFrameListener(listener: ((TimedVisualFrame) -> Unit)?) {
@@ -340,10 +372,45 @@ class MediaProjectionVisionEngine(private val context: Context) {
 
     fun getRecentKeyframesSince(sinceTimestampMs: Long, maxFrames: Int = 3): List<TimedVisualFrame> {
         synchronized(frameLock) {
-            return keyframeRing
-                .filter { it.timestampMs > sinceTimestampMs }
-                .takeLast(maxFrames.coerceIn(1, 4))
+            val candidates = keyframeRing.filter { it.timestampMs > sinceTimestampMs }
+            if (candidates.size <= maxFrames) return candidates
+            // Preserve the highest-information visual peaks (e.g. peak open/reveal moments!) in chronological order
+            return candidates
+                .sortedByDescending { it.changedCellsCount * 12 + it.maxCellDelta }
+                .take(maxFrames.coerceIn(1, 4))
+                .sortedBy { it.timestampMs }
         }
+    }
+
+    /**
+     * Suspends with ZERO LLM token usage while waiting for the user or external app to produce a real
+     * visual change on screen (ignoring Sky's own Orb/HUD overlays!) and then settle for [settleQuietMs].
+     * Wakes immediately if [wakeSignal] completes (e.g. user spoke a voice steering instruction) or
+     * if [isStillInTargetApp] returns false.
+     */
+    suspend fun awaitExternalVisualChangeAndSettle(
+        sinceMs: Long,
+        wakeSignal: kotlinx.coroutines.Deferred<Unit>? = null,
+        settleQuietMs: Long = 680L,
+        maxWaitMs: Long = 90_000L,
+        isStillInTargetApp: suspend () -> Boolean = { true }
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var sawMotion = lastVisualChangeAtMs > sinceMs
+        while (System.currentTimeMillis() < deadline) {
+            if (wakeSignal?.isCompleted == true) return true
+            if (!isStillInTargetApp()) return false
+            val now = System.currentTimeMillis()
+            val lastChange = lastVisualChangeAtMs
+            if (lastChange > sinceMs) {
+                sawMotion = true
+            }
+            if (sawMotion && (now - lastChange) >= settleQuietMs) {
+                return true
+            }
+            delay(130L)
+        }
+        return true
     }
 
     fun getLatestVisualSummarySince(sinceTimestampMs: Long): String {
@@ -460,19 +527,21 @@ class MediaProjectionVisionEngine(private val context: Context) {
             if (SetOfMarkRenderer.isLikelyFlagSecureFrame(bmpCopy)) return
             val sig = VisualSignature144.compute(bmpCopy)
             val prevSig = synchronized(frameLock) { lastObservedSignature }
-            val diff = sig.diffAgainst(prevSig)
+            val excludedMask = buildExcludedCellsMask()
+            val diff = sig.diffAgainst(prevSig, excludedMask)
             if (!diff.hasMeaningfulChange) return
 
             val now = System.currentTimeMillis()
             lastVisualChangeAtMs = now
 
+            // Render sharp 960px keyframe with 4-edge 0..1000 ruler so Frontier Vision Brain reads icons & coords clearly!
             val jpegB64 = SetOfMarkRenderer.renderAnnotatedBase64(
                 source = bmpCopy,
                 nodes = emptyList(),
                 drawMarks = false,
                 redactSecrets = false,
-                targetShortEdge = SetOfMarkRenderer.LIVE_STREAM_SHORT_EDGE,
-                jpegQuality = SetOfMarkRenderer.LIVE_JPEG_QUALITY,
+                targetShortEdge = 960,
+                jpegQuality = 80,
                 drawCoordinateGrid = forceCoordinateRuler
             )
             val frame = TimedVisualFrame(
@@ -485,15 +554,22 @@ class MediaProjectionVisionEngine(private val context: Context) {
             )
             synchronized(frameLock) {
                 lastObservedSignature = sig
-                // Coalesce ultra-rapid intermediate animation sub-frames (<170ms apart) by replacing tail
-                // so the ring buffer preserves distinct visual peaks across a 3-5 second window!
+                // Only coalesce ultra-rapid sub-frames (<150ms) when the newer frame has >= visual peak information;
+                // NEVER overwrite a high-delta peak reveal frame with a lower-delta closing animation frame!
                 val last = keyframeRing.lastOrNull()
-                if (last != null && (now - last.timestampMs) < 170L && diff.maxCellDelta >= last.maxCellDelta) {
-                    keyframeRing.removeLast()
-                } else if (keyframeRing.size >= MAX_KEYFRAMES) {
-                    keyframeRing.removeFirst()
+                val newScore = diff.changedCellsCount * 12 + diff.maxCellDelta
+                val lastScore = last?.let { it.changedCellsCount * 12 + it.maxCellDelta } ?: 0
+                if (last != null && (now - last.timestampMs) < 150L) {
+                    if (newScore >= lastScore) {
+                        keyframeRing.removeLast()
+                        keyframeRing.addLast(frame)
+                    }
+                } else {
+                    if (keyframeRing.size >= MAX_KEYFRAMES) {
+                        keyframeRing.removeFirst()
+                    }
+                    keyframeRing.addLast(frame)
                 }
-                keyframeRing.addLast(frame)
             }
             motionListener?.invoke(frame)
         } catch (t: Throwable) {
