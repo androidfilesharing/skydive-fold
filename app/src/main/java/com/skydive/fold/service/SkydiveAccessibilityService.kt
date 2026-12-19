@@ -225,6 +225,7 @@ class SkydiveAccessibilityService :
         SkydiveApp.instance.liveEngine.attachBridge(null, { _, _ -> }, {}, { _, _, _ -> })
         SkydiveApp.instance.orchestrator.attachBridge(null)
         WakeWordForegroundService.stop(applicationContext)
+        MediaProjectionVisionService.stop(applicationContext)
         AccessibilityShortcutHelper.requestTilesRefresh(applicationContext)
         return super.onUnbind(intent)
     }
@@ -240,6 +241,7 @@ class SkydiveAccessibilityService :
         SkydiveApp.instance.voiceController.stopHandsFree()
         SkydiveApp.instance.voiceController.stopSpeaking()
         WakeWordForegroundService.stop(applicationContext)
+        MediaProjectionVisionService.stop(applicationContext)
         runCatching { screenshotExecutor.shutdownNow() }
         serviceScope.cancel()
         store.clear()
@@ -271,6 +273,11 @@ class SkydiveAccessibilityService :
         // NOT when dark mode or soft keyboard toggles!
         if (nextKey != lastDisplayConfigKey) {
             lastDisplayConfigKey = nextKey
+            SkydiveApp.instance.mediaProjectionEngine.onDisplayGeometryChanged(
+                g.widthPx,
+                g.heightPx,
+                g.densityDpi
+            )
             val newOrbPx = getOrbSizePx()
             orbParams?.let { lp ->
                 val v = orbView
@@ -303,6 +310,7 @@ class SkydiveAccessibilityService :
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isTransientSystemUi) {
                 if (BankingAppDetector.isBankingOrWalletApp(pkg)) {
                     SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
+                    SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(true)
                     // Respect banking privacy & anti-overlay security: pause Live/mic/WakeWord & hide Orb automatically!
                     if (SkydiveApp.instance.liveEngine.state.value.isActive) {
                         SkydiveApp.instance.liveEngine.stopSession("Mode privasi m-Banking")
@@ -323,10 +331,12 @@ class SkydiveAccessibilityService :
                 } else if (orbHiddenForBankingApp) {
                     orbHiddenForBankingApp = false
                     SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = false
+                    SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(false)
                     Log.d("SkydivePrivacy", "Left banking app -> restoring Skydive Orb ($pkg)")
                     showOrbOverlay()
                 } else {
                     SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = false
+                    SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(false)
                 }
             }
 
@@ -927,6 +937,8 @@ class SkydiveAccessibilityService :
             orbHiddenForBankingApp = false
             SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
             SkydiveApp.instance.shizukuBridge.unbindQuietly()
+            SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(true)
+            MediaProjectionVisionService.stop(applicationContext)
             SkydiveApp.instance.liveEngine.stopSession("Mode m-Banking aktif")
             SkydiveApp.instance.orchestrator.stop("Mode m-Banking aktif")
             SkydiveApp.instance.voiceController.stopHandsFree()
@@ -1169,13 +1181,25 @@ class SkydiveAccessibilityService :
     ): Triple<String?, Boolean, String> = screenshotMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock Triple(null, false, "")
 
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePackage)
+        val cfg = SkydiveApp.instance.configStore.config.value
+        val projection = SkydiveApp.instance.mediaProjectionEngine
         val shizuku = SkydiveApp.instance.shizukuBridge
-        val shizukuReady = shizuku.isReady && !BankingAppDetector.isBankingOrWalletApp(activePackage)
+        val shizukuReady = shizuku.isReady && !isBankingPkg
 
-        // Path 1: Shizuku Privileged Turbo `screencap -p` (ZERO 1-second Android A11y throttle!)
         var softBitmap: Bitmap? = null
         var failedSecure = false
-        if (shizukuReady) {
+
+        // Path 0: MediaProjection 30 FPS GPU VirtualDisplay (<2ms, ZERO OS throttle, zero root/Shizuku needed!)
+        if (cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) {
+            softBitmap = projection.captureLatestBitmap()
+            if (softBitmap != null) {
+                lastScreenshotTimestampMs = System.currentTimeMillis()
+            }
+        }
+
+        // Path 1: Shizuku Privileged Turbo `screencap -p` (ZERO 1-second Android A11y throttle!)
+        if (softBitmap == null && shizukuReady) {
             softBitmap = shizuku.captureScreenBitmap(activePackage)
             if (softBitmap != null) {
                 lastScreenshotTimestampMs = System.currentTimeMillis()
@@ -2179,12 +2203,17 @@ class SkydiveAccessibilityService :
                 if (!dispatched) false else (withTimeoutOrNull(1400L) { deferred.await() } ?: true)
             }
         }
-        if (a11yOk) return true
+        if (a11yOk) {
+            SkydiveApp.instance.mediaProjectionEngine.triggerPostActionPeakSampling()
+            return true
+        }
         // Shizuku fallback unblocks PackageInstaller, Permission Prompts, & anti-accessibility views!
         val shizuku = SkydiveApp.instance.shizukuBridge
-        return if (shizuku.isReady) {
+        val shOk = if (shizuku.isReady) {
             shizuku.tap(x.toInt(), y.toInt(), lastForegroundPackage)
         } else false
+        if (shOk) SkydiveApp.instance.mediaProjectionEngine.triggerPostActionPeakSampling()
+        return shOk
     }
 
     private suspend fun performLongPress(x: Float, y: Float, durationMs: Long = 750L): Boolean {

@@ -38,6 +38,7 @@ object LiveSpeechPolicy {
         "deep_action",
         "system_key",
         "save_working_note",
+        "update_status_bubble",
         "recall_skill",
         "recall_memory",
         "wait_moment"

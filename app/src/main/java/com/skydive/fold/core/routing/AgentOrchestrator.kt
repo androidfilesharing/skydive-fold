@@ -16,8 +16,10 @@ import java.net.URLEncoder
 import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.TaskRecord
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
+import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.ScreenSnapshot
+import com.skydive.fold.core.perception.TimedVisualFrame
 import com.skydive.fold.core.perception.UiTreePruner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -722,6 +724,7 @@ class AgentOrchestrator(
             var lastActionSignature = ""
             var identicalActionStreak = 0
             var carriedSnapshot: ScreenSnapshot? = null
+            var lastStepCapturedAtMs = System.currentTimeMillis() - 3_500L
 
             for (step in 1..effectiveMaxSteps) {
                 stepsExecuted = step
@@ -824,12 +827,31 @@ class AgentOrchestrator(
                         isStuckNow ||
                         step % 5 == 0)
 
+                val projEngine = runCatching { SkydiveApp.instance.mediaProjectionEngine }.getOrNull()
+                val recentVisualFrames = if (needScreenshot && projEngine != null && projEngine.isReadyForCapture() &&
+                    (snapshot.nodes.size < 12 || memory.working.value.unchangedStateStreak >= 1)
+                ) {
+                    projEngine.getRecentKeyframesSince(lastStepCapturedAtMs, maxFrames = 3)
+                        .filter { it.dHash != snapshot.visualPixelHash }
+                } else {
+                    emptyList()
+                }
+                val visualTimelineSummary = if (projEngine != null && projEngine.isReadyForCapture()) {
+                    projEngine.getLatestVisualSummarySince(lastStepCapturedAtMs)
+                } else ""
+                lastStepCapturedAtMs = System.currentTimeMillis()
+
                 val userPrompt = buildString {
                     appendLine(memory.buildMemoryContextPrompt(snapshot.packageName))
                     if (deepBrainHint.isNotBlank()) {
                         appendLine()
                         appendLine("### SYSTEM-2 DEEP BRAIN RECOVERY ADVICE (FOLLOW THIS STRATEGY!)")
                         appendLine(deepBrainHint)
+                    }
+                    if (visualTimelineSummary.isNotBlank()) {
+                        appendLine()
+                        appendLine("### Recent Real-Time Visual Changes Observed on Screen")
+                        appendLine(visualTimelineSummary)
                     }
                     if (shouldAttachApps) {
                         appendLine()
@@ -854,7 +876,8 @@ class AgentOrchestrator(
                     fallbackHighClient = fallbackHighClient,
                     systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
-                    snapshot = snapshot
+                    snapshot = snapshot,
+                    recentVisualFrames = recentVisualFrames
                 )
 
                 taskCostUsd += llmResp.estimatedCostUsd
@@ -1327,7 +1350,8 @@ class AgentOrchestrator(
         fallbackHighClient: LlmClient?,
         systemPrompt: String,
         userPrompt: String,
-        snapshot: ScreenSnapshot
+        snapshot: ScreenSnapshot,
+        recentVisualFrames: List<TimedVisualFrame> = emptyList()
     ): LlmResponse {
         val stuck = memory.working.value.unchangedStateStreak >= 2
 
@@ -1394,7 +1418,7 @@ class AgentOrchestrator(
         // Layer 2: Primary Split-Brain Cloud Frontier with Automatic Failover (e.g. GLM-5.4 <-> Gemini 3.5/3.8)
         if (activePrimary != null) {
             val primaryAttempt = runSuspendCatching {
-                activePrimary.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
+                activePrimary.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
             }
             if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
@@ -1407,12 +1431,12 @@ class AgentOrchestrator(
                         detailMessage = "Provider utama sedang sibuk/limit, otomatis beralih ke $fbName."
                     )
                 }
-                return activeFallback.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
+                return activeFallback.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
             }
             throw primaryAttempt.exceptionOrNull()!!
         }
 
-        return activeFallback!!.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg)
+        return activeFallback!!.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
     }
 
     private suspend fun guardIfSensitive(

@@ -510,6 +510,8 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
         SectionLabel("Skydive 3.0 — Voice Shell + Agen Otonom Frontier")
         val shizukuBridge = SkydiveApp.instance.shizukuBridge
         val shizukuStatus by shizukuBridge.status.collectAsState()
+        val projectionEngine = SkydiveApp.instance.mediaProjectionEngine
+        val projectionActive by projectionEngine.isActive.collectAsState()
         val ctx = LocalContext.current
         MinimalCard {
             SettingToggleRow(
@@ -578,6 +580,49 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 checked = config.autoDuckMediaDuringLive,
                 onCheckedChange = { v -> store.update { it.copy(autoDuckMediaDuringLive = v) } }
             )
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingToggleRow(
+                title = "Mata Real-Time 30 FPS (MediaProjection GPU)",
+                subtitle = if (projectionActive) {
+                    "AKTIF (30 FPS 0-Jeda) · Sky melihat setiap gerakan layar & animasi cepat secara live"
+                } else {
+                    "Rekomendasi utama untuk aplikasi visual cepat, kanvas interaktif & game (otomatis minta izin 1x saat Live)"
+                },
+                checked = config.enableMediaProjectionVision,
+                onCheckedChange = { v ->
+                    store.update { it.copy(enableMediaProjectionVision = v) }
+                    if (!v && projectionActive) {
+                        com.skydive.fold.service.MediaProjectionVisionService.stop(ctx)
+                    } else if (v) {
+                        projectionEngine.sessionDeclinedByUser = false
+                    }
+                }
+            )
+            if (config.enableMediaProjectionVision) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (projectionActive) {
+                            com.skydive.fold.service.MediaProjectionVisionService.stop(ctx)
+                        } else {
+                            projectionEngine.sessionDeclinedByUser = false
+                            ctx.startActivity(
+                                com.skydive.fold.MediaProjectionPermissionActivity.createIntent(
+                                    context = ctx,
+                                    startLiveAfter = false
+                                )
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (projectionActive) "Matikan Mata 30 FPS" else "Aktifkan Mata Real-Time 30 FPS Sekarang",
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
                 title = "Privacy Shield (Auto-Sensor Rahasia)",

@@ -8,6 +8,7 @@ import com.skydive.fold.core.live.GeminiLiveEngine
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.memory.MemoryDatabase
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
+import com.skydive.fold.core.perception.MediaProjectionVisionEngine
 import com.skydive.fold.core.routing.AgentOrchestrator
 import com.skydive.fold.core.shizuku.ShizukuBridge
 import com.skydive.fold.core.voice.VoiceController
@@ -17,6 +18,8 @@ class SkydiveApp : Application() {
     lateinit var configStore: AgentConfigStore
         private set
     lateinit var shizukuBridge: ShizukuBridge
+        private set
+    lateinit var mediaProjectionEngine: MediaProjectionVisionEngine
         private set
     lateinit var memoryDatabase: MemoryDatabase
         private set
@@ -36,6 +39,7 @@ class SkydiveApp : Application() {
         instance = this
         configStore = AgentConfigStore(this)
         shizukuBridge = ShizukuBridge(this, configStore).apply { init() }
+        mediaProjectionEngine = MediaProjectionVisionEngine(this)
         memoryDatabase = MemoryDatabase(this)
         memoryManager = ThreeTierMemoryManager(memoryDatabase)
         foldDisplayManager = FoldDisplayManager()

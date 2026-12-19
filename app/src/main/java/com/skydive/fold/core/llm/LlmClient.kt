@@ -1,6 +1,7 @@
 package com.skydive.fold.core.llm
 
 import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.perception.TimedVisualFrame
 import com.skydive.fold.core.routing.LlmActionPayload
 import kotlinx.serialization.json.Json
 
@@ -23,7 +24,8 @@ interface LlmClient {
     suspend fun decideNextAction(
         systemPrompt: String,
         userPrompt: String,
-        screenshotBase64Jpeg: String? = null
+        screenshotBase64Jpeg: String? = null,
+        recentVisualFrames: List<TimedVisualFrame> = emptyList()
     ): LlmResponse
 }
 

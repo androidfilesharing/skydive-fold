@@ -80,6 +80,7 @@ fun HomeScreen(
     val handsFreeOn by SkydiveApp.instance.voiceController.handsFreeEnabled.collectAsState()
     val liveState by SkydiveApp.instance.liveEngine.state.collectAsState()
     val shizukuStatus by SkydiveApp.instance.shizukuBridge.status.collectAsState()
+    val projectionActive by SkydiveApp.instance.mediaProjectionEngine.isActive.collectAsState()
 
     val effectivePermissions = permissions.copy(
         accessibilityGranted = accessibilityConnected
@@ -108,6 +109,7 @@ fun HomeScreen(
                 Text(
                     text = buildString {
                         append("Dual-Engine Voice + Frontier Agent")
+                        if (projectionActive) append(" · Mata 30 FPS")
                         if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku Turbo")
                     },
                     style = MaterialTheme.typography.bodyMedium,

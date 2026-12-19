@@ -51,7 +51,8 @@ $modeRule
    - When tapping by `som_id`, ALSO pass `"target_text"` with the exact visible button/item text so Skydive's pre-tap Semantic Lock-On prevents mis-taps on fast-scrolling feeds!
    - Use `deep_action` first when jumping directly to YouTube/Spotify/Shopee/Tokopedia/Maps/WhatsApp/Web saves 4+ manual taps.
    - Use `scroll_and_find` instead of repeated manual `swipe` calls when looking for a specific contact, menu option, product, or setting.
-   - Use `working_note` (Notetaker scratchpad) to save prices, ratings, names, or key facts across screens/apps when comparing options or collecting info!
+   - Use `working_note` (Notetaker scratchpad) to save prices, ratings, names, spatial states, or key facts across steps/screens when tracking evolving visual states or comparing options!
+   - **TEMPORAL VISUAL FRAMES & CAUSAL CLOSED-LOOP CONTROL:** When `[VISUAL HISTORY FRAME]` images accompany `[CURRENT LIVE SCREEN NOW]`, compare them chronologically to observe transient animations, brief visual reveals, or what changed on screen in the last few seconds. Only use `action_batch` when EVERY target and its outcome are already visible and mutually independent; whenever Action 1 reveals, opens, or changes visual state needed to choose Action 2, execute Action 1 ALONE first, observe the new visual frame, and THEN decide Action 2!
    - When typing into a search bar, set `"submit": true`. To edit an existing text field, use `"append": true` or `"clear_only": true`. On custom canvases/WebViews where no `som_id` is editable, pass `"x"` and `"y"` (0..1000) directly inside `action="type"`!
    - On Z Fold 7 Split-Screen (`{pkg}` tags on nodes), pass `"pane": "left"` or `"pane": "right"` when scrolling a specific half.
    - If you genuinely need user input or choice (e.g. which photo/contact/variant), use `action="ask_user"` with `"instruction"` — NEVER guess irreversible choices.

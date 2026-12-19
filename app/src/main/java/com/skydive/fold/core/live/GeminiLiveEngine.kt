@@ -354,6 +354,31 @@ class GeminiLiveEngine(
     @Volatile
     private var delegatedProgressSummary: String = ""
 
+    // Scoped Continuous Interactive Watch Lease (strictly pinned to 1 foreground package; auto-revokes on app exit!)
+    @Volatile
+    private var interactiveWatchActive: Boolean = false
+
+    @Volatile
+    private var interactiveWatchPackage: String = ""
+
+    @Volatile
+    private var interactiveWatchGoal: String = ""
+
+    @Volatile
+    private var interactiveWatchCondition: String = ""
+
+    @Volatile
+    private var lastInteractivePulseAtMs: Long = 0L
+
+    @Volatile
+    private var lastMotionStreamedAtMs: Long = 0L
+
+    @Volatile
+    private var pendingExternalVisualMotion: Boolean = false
+
+    @Volatile
+    private var lastExternalVisualMotionAtMs: Long = 0L
+
     @Volatile
     private var lastActivityAtMs: Long = System.currentTimeMillis()
     private var audioEventQueue: LinkedBlockingQueue<AudioPlayerEvent>? = null
@@ -392,7 +417,19 @@ class GeminiLiveEngine(
         if (_state.value.isActive) {
             stopSession("Sesi Live dihentikan")
         } else {
-            startSession(enableMic = true, initialTextPrompt = null)
+            val cfg = configStore.config.value
+            val proj = SkydiveApp.instance.mediaProjectionEngine
+            if (cfg.enableMediaProjectionVision && !proj.isActive.value && !proj.sessionDeclinedByUser) {
+                context.startActivity(
+                    com.skydive.fold.MediaProjectionPermissionActivity.createIntent(
+                        context = context,
+                        startLiveAfter = true,
+                        enableMic = true
+                    )
+                )
+            } else {
+                startSession(enableMic = true, initialTextPrompt = null)
+            }
         }
     }
 
@@ -409,9 +446,27 @@ class GeminiLiveEngine(
      * Cancels ONLY the active delegated Frontier Autonomous Agent task cleanly (<100ms),
      * keeping the Gemini Live Voice Shell connected and LISTENING for the next command!
      */
+    private fun isInteractiveWatchAuthorizedNow(): Boolean {
+        if (!interactiveWatchActive || interactiveWatchPackage.isBlank()) return false
+        val curPkg = latestSnapshot?.packageName.orEmpty()
+        return curPkg.isBlank() || curPkg == interactiveWatchPackage
+    }
+
+    private fun revokeInteractiveWatchLease(reason: String = "") {
+        if (!interactiveWatchActive) return
+        Log.i("SkydiveLive", "Revoking interactive watch lease (pkg=$interactiveWatchPackage): $reason")
+        interactiveWatchActive = false
+        interactiveWatchPackage = ""
+        interactiveWatchGoal = ""
+        interactiveWatchCondition = ""
+        pendingExternalVisualMotion = false
+    }
+
     fun cancelAutonomousTask(reason: String = "Tugas otonom dibatalkan"): Boolean {
+        val hadWatch = interactiveWatchActive
+        revokeInteractiveWatchLease(reason)
         val wasActive = isAutonomousTaskActiveFlag || delegatedTaskJob?.isActive == true
-        if (!wasActive) return false
+        if (!wasActive && !hadWatch) return false
         Log.i("SkydiveLive", "Cancelling delegated autonomous task: $reason")
         isAutonomousTaskActiveFlag = false
         delegatedGoalText = ""
@@ -660,6 +715,11 @@ class GeminiLiveEngine(
         uiTreeSyncedWithModel = false
         postBackRecoveryUntilMs = 0L
         postToolContinuationUntilMs = 0L
+        revokeInteractiveWatchLease("Session teardown")
+        lastInteractivePulseAtMs = 0L
+        lastMotionStreamedAtMs = 0L
+        lastExternalVisualMotionAtMs = 0L
+        runCatching { SkydiveApp.instance.mediaProjectionEngine.setMotionFrameListener(null) }
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -877,6 +937,11 @@ class GeminiLiveEngine(
         uiTreeSyncedWithModel = false
         postBackRecoveryUntilMs = 0L
         postToolContinuationUntilMs = 0L
+        revokeInteractiveWatchLease("Session teardown")
+        lastInteractivePulseAtMs = 0L
+        lastMotionStreamedAtMs = 0L
+        lastExternalVisualMotionAtMs = 0L
+        runCatching { SkydiveApp.instance.mediaProjectionEngine.setMotionFrameListener(null) }
         synchronized(recentUserTurnsLock) { recentUserTurns.clear() }
         synchronized(spokenBufferLock) { currentTurnSpokenBuffer.setLength(0) }
         lastUserTurnText = ""
@@ -1111,6 +1176,7 @@ class GeminiLiveEngine(
             if (pendingStartMic && micJob?.isActive != true) {
                 startMicStreaming(initialChimeBreathMs = 0L)
             }
+            attachRealtimeProjectionMotionStream()
             startAdaptiveScreenStreaming()
             startSessionWatchdog()
             pendingTextOnReady?.let { prompt ->
@@ -1151,13 +1217,14 @@ class GeminiLiveEngine(
                 val nowMs = System.currentTimeMillis()
                 val backRecoveryGraceActive = postBackRecoveryUntilMs > 0L && nowMs <= postBackRecoveryUntilMs
                 val postToolChainGrace = postToolContinuationUntilMs > 0L && nowMs <= postToolContinuationUntilMs
+                val watchAuthorized = isInteractiveWatchAuthorizedNow()
                 val authorized = LiveSpeechPolicy.isToolCallAuthorized(
                     hasAuthorizedUserTurn = hasAuthorizedUserTurn,
                     awaitingPostToolChain = awaitingPostToolReply,
                     includeTranscription = includeTranscriptionInSetup,
                     lastGenuineMicSpeechAtMs = lastGenuineMicSpeechAtMs,
                     lastTurnResetAtMs = lastTurnResetAtMs,
-                    postToolChainGraceActive = backRecoveryGraceActive || postToolChainGrace
+                    postToolChainGraceActive = backRecoveryGraceActive || postToolChainGrace || watchAuthorized
                 )
                 if (backRecoveryGraceActive) {
                     // Consume 1-shot BACK recovery grace immediately so it can NEVER fuel a runaway loop!
@@ -1286,8 +1353,8 @@ class GeminiLiveEngine(
                     }
 
                     // Instant Task-Cancel Barge-In: saying "stop" / "batal" / "cukup" / "berhenti" while
-                    // the Autonomous Agent is working cancels ONLY the task and keeps Live Voice Shell LISTENING!
-                    if (isAutonomousTaskActiveFlag && LiveSpeechPolicy.parseCancelTaskCommand(lastUserTurnText)) {
+                    // the Autonomous Agent or Interactive Watch Mode is working cancels ONLY the task and keeps Live LISTENING!
+                    if ((isAutonomousTaskActiveFlag || interactiveWatchActive) && LiveSpeechPolicy.parseCancelTaskCommand(lastUserTurnText)) {
                         Log.i("SkydiveLive", "VOICE TASK CANCEL INTERCEPTED: '$lastUserTurnText'")
                         cancelAutonomousTask("Tugas dibatalkan lewat suara")
                         flushAudioPlayer()
@@ -1346,7 +1413,8 @@ class GeminiLiveEngine(
                 if (hasCompletedAtLeastOneReply &&
                     !hadNewUserInputSinceLastReply &&
                     !userPhysicallySpokeSinceLastReply &&
-                    !awaitingPostToolReply
+                    !awaitingPostToolReply &&
+                    !isInteractiveWatchAuthorizedNow()
                 ) {
                     Log.w("SkydiveLive", "UNPROMPTED GHOST TURN BLOCKED at Byte 0 (zero user speech since last reply)")
                     suppressUnpromptedTurn = true
@@ -1706,7 +1774,10 @@ class GeminiLiveEngine(
             }
             val hasUiTreeRefresh = rawResults.any { it.startsWith("UI_TREE_UPDATED:") }
             val hasDelegatedStart = executedTools.any { it.first == "delegate_autonomous_task" }
-            val shouldSilence = blockedUnrequestedAction || pureOpenScopeCompleted || hasUiTreeRefresh || (
+            val quietInteractiveFocus = interactiveWatchActive &&
+                !LiveSpeechPolicy.userExpectsVerbalAnswer(lastUserTurnText) &&
+                executedTools.none { it.first == "set_interactive_watch_mode" }
+            val shouldSilence = blockedUnrequestedAction || pureOpenScopeCompleted || hasUiTreeRefresh || quietInteractiveFocus || (
                 !hasDelegatedStart &&
                     includeTranscriptionInSetup &&
                     LiveSpeechPolicy.shouldSilencePostToolChatter(
@@ -1840,6 +1911,41 @@ class GeminiLiveEngine(
                 }
             }
 
+            "set_interactive_watch_mode" -> {
+                val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (!enabled) {
+                    revokeInteractiveWatchLease("Model disabled interactive watch")
+                    return "Mode pantau & kolaborasi interaktif dimatikan."
+                }
+                val curSnap = latestSnapshot ?: executor.captureSnapshot(includeScreenshot = true, forceFresh = true).also { updateLatestSnapshot(it) }
+                val pkg = curSnap.packageName.ifBlank { "unknown" }
+                val goal = (args["goal"]?.jsonPrimitive?.contentOrNull ?: lastUserTurnText).trim()
+                val cond = args["watch_condition"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    .ifBlank { "perubahan kondisi/giliran di layar" }
+                val label = args["status_label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                interactiveWatchActive = true
+                interactiveWatchPackage = pkg
+                interactiveWatchGoal = goal
+                interactiveWatchCondition = cond
+                pendingExternalVisualMotion = false
+                lastInteractivePulseAtMs = System.currentTimeMillis()
+                if (label.isNotBlank()) {
+                    _state.update { it.copy(aiTranscript = label, toolStatus = label) }
+                }
+                Log.i("SkydiveLive", "INTERACTIVE WATCH LEASE ACTIVE on pkg=$pkg goal='$goal' cond='$cond'")
+                "INTERACTIVE_WATCH_ACTIVE: Mode pantau & kolaborasi real-time aktif pada '$pkg' untuk '$goal' (pemicu visual: '$cond'). " +
+                    "Sky otomatis memantau setiap frame perubahan visual layar tanpa perlu disuruh 'lanjut' berulang. Gunakan update_status_bubble untuk status singkat tanpa banyak bicara.\n" +
+                    buildScreenContextString(curSnap, includeApps = false)
+            }
+
+            "update_status_bubble" -> {
+                val label = args["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(72)
+                if (label.isNotBlank()) {
+                    _state.update { it.copy(aiTranscript = label, toolStatus = label) }
+                }
+                "Label HUD diperbarui: '$label' (tetap diam fokus tanpa bicara suara kecuali pengguna bertanya)."
+            }
+
             "inspect_screen" -> {
                 val snap = executor.captureSnapshot(includeScreenshot = true, forceFresh = true)
                 updateLatestSnapshot(snap)
@@ -1945,14 +2051,28 @@ class GeminiLiveEngine(
                         }
                     }
                 }
+                val actionStartMs = System.currentTimeMillis()
                 onGlidingCursorAction?.invoke(action, snap)
-                if (cfg.enableGlidingCursor) delay(280L)
+                if (cfg.enableGlidingCursor) delay(240L)
                 val outcome = executor.executeAction(action, snap)
-                delay(620L)
+                val fastVision = SkydiveApp.instance.mediaProjectionEngine.isReadyForCapture() ||
+                    SkydiveApp.instance.shizukuBridge.isReady
+                if (fastVision) {
+                    // Phase 1 (+240ms): capture & stream immediate visual reaction to the touch!
+                    delay(240L)
+                    val reactionSnap = executor.captureSnapshot(includeScreenshot = true, forceFresh = true)
+                    reactionSnap.screenshotBase64Jpeg?.let { sendJpegFrameRaw(it) }
+                    // Phase 2 (+340ms): capture settled post-action frame
+                    delay(340L)
+                } else {
+                    delay(620L)
+                }
                 val after = executor.captureSnapshot(includeScreenshot = true, forceFresh = true)
                 updateLatestSnapshot(after)
                 after.screenshotBase64Jpeg?.let { sendJpegFrameRaw(it) }
-                "Ketuk koordinat ($x,$y) -> $outcome.\n${buildScreenContextString(after, includeApps = false)}"
+                val motionNote = SkydiveApp.instance.mediaProjectionEngine.getLatestVisualSummarySince(actionStartMs)
+                    .let { if (it.isNotBlank()) " [Perubahan visual teramati: $it]" else "" }
+                "Ketuk koordinat ($x,$y) -> $outcome.$motionNote\n${buildScreenContextString(after, includeApps = false)}"
             }
 
             "long_press_element" -> {
@@ -2869,31 +2989,112 @@ class GeminiLiveEngine(
      * 4. Protected by BOTH Byte-0 Ghost Turn Guard AND Universal Unprompted Tool Call Guard so passive
      *    screen updates NEVER trigger unprompted AI speech or autonomous actions!
      */
+    /**
+     * Attaches our 30 FPS GPU MediaProjection 12x12 spatial motion detector directly to Gemini Live's
+     * realtimeInput.video stream so visual changes (even while user or Sky is speaking!) are streamed
+     * within ~260ms instead of waiting for XML Accessibility Tree polls!
+     */
+    private fun attachRealtimeProjectionMotionStream() {
+        val proj = SkydiveApp.instance.mediaProjectionEngine
+        proj.setMotionFrameListener { frame ->
+            if (!setupCompleted || !_state.value.isActive) return@setMotionFrameListener
+            val now = System.currentTimeMillis()
+            val ws = webSocket ?: return@setMotionFrameListener
+            // Stream real-time visual keyframes at up to ~3.8 FPS even during speech (backpressure-safe!)
+            if (!isAutonomousTaskActiveFlag &&
+                (now - lastMotionStreamedAtMs) >= 260L &&
+                ws.queueSize() < 140_000L &&
+                frame.jpegBase64.isNotEmpty()
+            ) {
+                lastMotionStreamedAtMs = now
+                lastStreamedFrameAtMs = now
+                sendJpegFrameRaw(frame.jpegBase64)
+            }
+            if (!isExecutingTool && !isAutonomousTaskActiveFlag) {
+                pendingExternalVisualMotion = true
+                lastExternalVisualMotionAtMs = frame.timestampMs
+            }
+        }
+    }
+
+    private fun injectInteractiveVisualObservationPulse(visualSummary: String) {
+        val ws = webSocket ?: return
+        if (!isInteractiveWatchAuthorizedNow()) return
+        lastInteractivePulseAtMs = System.currentTimeMillis()
+        lastUserTurnText = interactiveWatchGoal
+        hasAuthorizedUserTurn = true
+        awaitingPostToolReply = true
+        postToolContinuationUntilMs = System.currentTimeMillis() + 10_000L
+        suppressPostToolAudio = true // Quiet focus: act & update HUD bubble without verbose audio speeches!
+
+        val pulseText = "[OBSERVASI_VISUAL_LIVE] Perubahan visual layar terdeteksi ($visualSummary) dan kini stabil. " +
+            "Tujuan kolaborasi aktif: '$interactiveWatchGoal' | Pemicu/kondisi: '$interactiveWatchCondition'. " +
+            "Periksa frame layar terbaru sekarang: " +
+            "1) Jika kondisi/giliranmu SEDANG AKTIF, jalankan aksi tepat berikutnya sekarang (INGAT: jika aksi ke-1 membuka/mengungkap info visual yang menentukan aksi ke-2, jalankan aksi ke-1 SENDIRIAN dulu, amati hasilnya, baru pilih aksi ke-2!). " +
+            "2) Jika kondisi/giliranmu BELUM aktif (sedang menunggu pengguna), panggil update_status_bubble(label singkat, mis. 'Giliranmu!') lalu diam menunggu."
+        val msg = buildJsonObject {
+            putJsonObject("clientContent") {
+                putJsonArray("turns") {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            putJsonArray("parts") {
+                                add(buildJsonObject { put("text", pulseText) })
+                            }
+                        }
+                    )
+                }
+                put("turnComplete", true)
+            }
+        }
+        Log.d("SkydiveLive", "Interactive Watch Visual Pulse sent ($visualSummary)")
+        ws.send(msg.toString())
+    }
+
     private fun startAdaptiveScreenStreaming() {
         screenStreamJob?.cancel()
         screenStreamJob = scope.launch {
             sendCurrentScreenFrame(force = true)
             while (isActive && setupCompleted) {
+                val projReady = SkydiveApp.instance.mediaProjectionEngine.isReadyForCapture()
                 val shizukuTurbo = SkydiveApp.instance.shizukuBridge.isReady
-                delay(if (shizukuTurbo) 280L else 450L)
+                val fastVision = projReady || shizukuTurbo
+                delay(if (projReady) 240L else if (shizukuTurbo) 300L else 450L)
                 if (!setupCompleted || isExecutingTool || isAutonomousTaskActiveFlag) continue
                 val now = System.currentTimeMillis()
-                // Never push video frames mid-sentence (prevents VAD turn splits) or during active AI speech
-                val userActivelySpeaking = _micLevel.value >= 0.042f || (now - lastGenuineMicSpeechAtMs) < 550L
+                val userActivelySpeaking = _micLevel.value >= 0.042f || (now - lastGenuineMicSpeechAtMs) < 500L
                 val aiActivelySpeaking = isAudioTrackActive || isPrebufferingAudio
-                if (userActivelySpeaking || aiActivelySpeaking) continue
+
+                // Never blindfold vision during speech when MediaProjection/Shizuku zero-throttle vision is active;
+                // only respect WebSocket queue backpressure (and avoid slow A11y takeScreenshot during speech).
+                val wsQueueBusy = (webSocket?.queueSize() ?: 0L) > 140_000L
+                if (wsQueueBusy || (!fastVision && (userActivelySpeaking || aiActivelySpeaking))) continue
 
                 val quickSnap = runCatching {
                     bridge?.captureSnapshot(includeScreenshot = false, forceFresh = false)
                 }.getOrNull() ?: continue
 
+                // Auto-revoke scoped Interactive Watch Lease the instant user switches away from the watched app!
+                if (interactiveWatchActive &&
+                    quickSnap.packageName.isNotBlank() &&
+                    interactiveWatchPackage.isNotBlank() &&
+                    quickSnap.packageName != interactiveWatchPackage
+                ) {
+                    revokeInteractiveWatchLease("Foreground switched to ${quickSnap.packageName}")
+                }
+
                 val fp = quickSnap.structuralFingerprint
                 val screenChanged = fp != lastStreamedFingerprint
-                val visualCanvasHeartbeat = quickSnap.nodes.size < 6 && (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 3_500L else 6_500L)
-                val minIntervalOk = (now - lastStreamedFrameAtMs) >= (if (shizukuTurbo) 380L else 1_080L)
+                val canvasHeartbeatMs = when {
+                    projReady -> 1_350L
+                    shizukuTurbo -> 2_200L
+                    else -> 5_000L
+                }
+                val visualCanvasHeartbeat = quickSnap.nodes.size < 8 && (now - lastStreamedFrameAtMs) >= canvasHeartbeatMs
+                val minIntervalOk = (now - lastStreamedFrameAtMs) >= (if (projReady) 260L else if (shizukuTurbo) 380L else 1_080L)
 
                 if ((screenChanged && minIntervalOk) || visualCanvasHeartbeat) {
-                    if (screenChanged) delay(if (shizukuTurbo) 60L else 90L)
+                    if (screenChanged) delay(if (fastVision) 55L else 90L)
                     if (!setupCompleted || isExecutingTool || isAutonomousTaskActiveFlag) continue
                     val prevPkg = latestSnapshot?.packageName.orEmpty()
                     val freshSnap = runCatching {
@@ -2905,6 +3106,9 @@ class GeminiLiveEngine(
                         !isExecutingTool &&
                         !hasAuthorizedUserTurn
                     ) {
+                        if (interactiveWatchActive && freshSnap.packageName != interactiveWatchPackage) {
+                            revokeInteractiveWatchLease("App changed to ${freshSnap.packageName}")
+                        }
                         // User switched apps manually while idle -> clear stale ActiveIntentContext & recovery grace!
                         memoryManager?.clearActiveIntent()
                         postBackRecoveryUntilMs = 0L
@@ -2912,15 +3116,39 @@ class GeminiLiveEngine(
                     if (screenChanged) {
                         // Model only receives the background JPEG frame here, NOT the new [som_id] text list!
                         uiTreeSyncedWithModel = false
+                        if (!isExecutingTool) {
+                            pendingExternalVisualMotion = true
+                            lastExternalVisualMotionAtMs = System.currentTimeMillis()
+                        }
                     }
                     updateLatestSnapshot(freshSnap)
                     freshSnap.screenshotBase64Jpeg?.let { b64 ->
                         sendJpegFrameRaw(b64)
                         Log.d(
                             "SkydiveVision",
-                            "Live Vision pushed fresh frame (pkg=${freshSnap.packageName}, nodes=${freshSnap.nodes.size}, changed=$screenChanged)"
+                            "Live Vision pushed fresh frame (pkg=${freshSnap.packageName}, nodes=${freshSnap.nodes.size}, changed=$screenChanged, proj=$projReady)"
                         )
                     }
+                }
+
+                // Reactive Visual Settle Watcher: when an ongoing interactive collaboration/watch lease is active,
+                // wake the brain silently ~620ms after screen activity settles so Sky acts on its turn/condition automatically!
+                val nowAfter = System.currentTimeMillis()
+                if (isInteractiveWatchAuthorizedNow() &&
+                    pendingExternalVisualMotion &&
+                    !isExecutingTool &&
+                    !isAutonomousTaskActiveFlag &&
+                    !userActivelySpeaking &&
+                    !aiActivelySpeaking &&
+                    (nowAfter - lastExternalVisualMotionAtMs) >= 620L &&
+                    (nowAfter - lastInteractivePulseAtMs) >= 1_650L
+                ) {
+                    pendingExternalVisualMotion = false
+                    val summary = SkydiveApp.instance.mediaProjectionEngine
+                        .getLatestVisualSummarySince(lastInteractivePulseAtMs)
+                        .ifBlank { "layar diperbarui" }
+                    sendCurrentScreenFrame(force = true)
+                    injectInteractiveVisualObservationPulse(summary)
                 }
             }
         }
@@ -3769,7 +3997,10 @@ class GeminiLiveEngine(
 
         val autonomousEnabled = cfg.enableLiveAutonomousDelegation && cfg.hasCloudCredentials
         val autonomousBrainName = cfg.effectiveAutonomousProvider.displayName
-        val shizukuStatusNote = if (SkydiveApp.instance.shizukuBridge.isReady) {
+        val projReadyNote = if (SkydiveApp.instance.mediaProjectionEngine.isReadyForCapture()) {
+            "MediaProjection 30 FPS Real-Time Vision ACTIVE (continuous zero-throttle screen video stream + 12x12 spatial motion tracking, including while speaking!). "
+        } else ""
+        val shizukuStatusNote = projReadyNote + if (SkydiveApp.instance.shizukuBridge.isReady) {
             "Shizuku Turbo ACTIVE (instant 0-throttle screen vision, WebView/game input, direct Wi-Fi/BT/Brightness/DND/Dark-Mode)."
         } else {
             "Standard Accessibility mode (Shizuku optional)."
@@ -3805,11 +4036,14 @@ OFFICIAL CAPABILITIES (never deny features you have):
 
 EXECUTION PRINCIPLES:
 $delegationRule
-2. **RESPECT EXACT SCOPE — NEVER INVENT UNREQUESTED TASKS:**
+2. **RESPECT EXACT SCOPE & CONTINUOUS INTERACTIVE COLLABORATION:**
    - If the user ONLY asks to open an app ("buka Instagram", "buka Shopee") -> call `open_app` ONCE and stay ready. Do NOT start making stories or searching unprompted!
-   - A passive screen change when the user touches their phone manually is NOT a command — stay silent until spoken to.
-3. **ACT DIRECTLY, NEVER GIVE LAZY INSTRUCTIONS:**
+   - Outside an active collaboration lease, a passive screen change when the user touches their phone manually is NOT a command — stay silent until spoken to.
+   - **CONTINUOUS INTERACTIVE WATCH & CO-PILOT LEASE (`set_interactive_watch_mode`):** Whenever the user asks you to collaborate continuously, take turns with them on an interactive screen, monitor a live visual condition, or play/react together ("main bersamaku", "kamu bagian X aku bagian Y", "pantau layar ini dan bertindak setiap..."), IMMEDIATELY call `set_interactive_watch_mode(enabled=true, goal=..., watch_condition=...)`! While active, watch the continuous live video stream carefully (including everything the user touches or reveals on screen, saving spatial/state observations in `save_working_note` when helpful!), act automatically whenever your condition/turn is active without asking the user to say "lanjut", and use `update_status_bubble(label)` (e.g. `"Giliranmu!"`) instead of long spoken speeches!
+3. **CAUSAL CLOSED-LOOP OBSERVATION & DIRECT EXECUTION (CRITICAL!):**
    - You ARE the user's hands. Never say "Silakan ketuk/pilih sendiri..." unless they asked you to show/teach them (use `guide_highlight` + brief explanation).
+   - **OBSERVE BEFORE DEPENDENT ACTIONS:** Only use `run_action_batch` when EVERY target and outcome is already visible and mutually independent (e.g. typing known digits on a keypad or checking static boxes). Whenever Action 1 opens, flips, reveals, or changes visual information on screen that informs Action 2, ALWAYS execute Action 1 ALONE first (`tap_xy` or `tap_element`), observe the newly revealed visual frame + your `save_working_note` memory, and THEN execute Action 2!
+   - On visual canvases without Accessibility nodes, use the 0..1000 calibration ticks along all 4 screen edges for exact `(x, y)` coordinates.
    - For direct `tap_element`, verify `[som_id]` from fresh `inspect_screen` when needed and pass exact `target_text`.
    - For finding off-screen items/contacts/settings in 1 shot, use `scroll_and_find(query, tap_when_found=true)`.
    - For stopping/sleeping/pausing X minutes, call `end_live_session(reason, snooze_minutes)`.
@@ -3890,6 +4124,29 @@ $delegationRule
                                     )
                                 }
                                 add(decl("inspect_screen", "Capture a fresh Set-of-Mark screenshot and full Accessibility UI Tree (up to 130 elements across Split-Screen windows) with [som_id] targets and installed apps. Call first when fresh targets or screen reading are needed."))
+                                add(
+                                    decl(
+                                        "set_interactive_watch_mode",
+                                        "Enable or disable Continuous Interactive Co-Pilot / Watch Mode on the current foreground app! Call enabled=true whenever the user wants ongoing turn-taking collaboration, live visual monitoring, or continuous interactive play on the current screen so you automatically react to visual changes without waiting for repeated voice prompts.",
+                                        props = mapOf(
+                                            "enabled" to ("BOOLEAN" to "true to start continuous visual watch/collaboration on current app; false to stop"),
+                                            "goal" to ("STRING" to "Ongoing collaborative/interactive goal on this screen"),
+                                            "watch_condition" to ("STRING" to "Visual indicator/turn/state to watch for on screen before acting"),
+                                            "status_label" to ("STRING" to "Optional short initial HUD bubble status e.g. 'Giliranmu!' or 'Memantau...'")
+                                        ),
+                                        required = listOf("enabled")
+                                    )
+                                )
+                                add(
+                                    decl(
+                                        "update_status_bubble",
+                                        "Quietly update the compact floating Sky HUD status pill (e.g. 'Giliranmu!', 'Memantau...') with ZERO audio chatter during fast visual or interactive sessions.",
+                                        props = mapOf(
+                                            "label" to ("STRING" to "Crisp 1-4 word status text shown on the floating HUD pill")
+                                        ),
+                                        required = listOf("label")
+                                    )
+                                )
                                 add(
                                     decl(
                                         "tap_element",
@@ -4218,6 +4475,8 @@ $delegationRule
         "steer_autonomous_task" -> "Mengarahkan Agen Otonom..."
         "cancel_autonomous_task" -> "Membatalkan Agen Otonom..."
         "get_autonomous_status" -> "Mengecek status tugas..."
+        "set_interactive_watch_mode" -> "Mode pantau interaktif..."
+        "update_status_bubble" -> args["label"]?.jsonPrimitive?.contentOrNull ?: "Siap"
         "inspect_screen" -> "Melihat layar..."
         "tap_element" -> args["reason"]?.jsonPrimitive?.contentOrNull ?: "Mengetuk elemen..."
         "tap_xy" -> args["reason"]?.jsonPrimitive?.contentOrNull ?: "Mengetuk layar..."

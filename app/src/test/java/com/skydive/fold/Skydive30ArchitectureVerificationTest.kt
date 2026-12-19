@@ -165,5 +165,41 @@ class Skydive30ArchitectureVerificationTest {
                 preferredLanguageTag = "id-ID"
             )
         )
+
+        // 7. Quiet HUD status bubble is treated as a silent pure action tool
+        assertTrue(LiveSpeechPolicy.isPureActionTool("update_status_bubble"))
+    }
+
+    @Test
+    fun `MediaProjection 30 FPS dimensions and 12x12 spatial motion detector catch localized visual changes`() {
+        // Z Fold 7 Cover screen (1080x2520) -> preserves 1080x2520 even dimensions
+        val coverDims = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(1080, 2520)
+        assertEquals(1080, coverDims.first)
+        assertEquals(2520, coverDims.second)
+
+        // Z Fold 7 Unfolded 8.0" screen (1968x2184) -> scales short edge to 1080 with even dimensions (1080x1198)
+        val unfoldedDims = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(1968, 2184)
+        assertEquals(1080, unfoldedDims.first)
+        assertEquals(0, unfoldedDims.second % 2)
+        assertTrue(unfoldedDims.second in 1196..1200)
+
+        // 12x12 (144-cell) Spatial Luminance Signature:
+        // Static screen -> hasMeaningfulChange == false
+        val baseCells = IntArray(144) { 120 }
+        val sigA = com.skydive.fold.core.perception.VisualSignature144(baseCells, "abcd1234")
+        val sameDiff = sigA.diffAgainst(sigA)
+        assertFalse(sameDiff.hasMeaningfulChange)
+
+        // Single localized cell change (~0.7% of screen, e.g. small corner turn highlight or single element state change)
+        val changedCells = baseCells.copyOf()
+        val targetRow = 10
+        val targetCol = 1
+        changedCells[targetRow * 12 + targetCol] = 195 // +75 luminance delta in 1 localized cell
+        val sigB = com.skydive.fold.core.perception.VisualSignature144(changedCells, "abcd1235")
+        val localDiff = sigB.diffAgainst(sigA)
+        assertTrue("12x12 spatial tracker must detect a single localized cell change!", localDiff.hasMeaningfulChange)
+        assertEquals(75, localDiff.maxCellDelta)
+        assertEquals(1, localDiff.changedCellsCount)
+        assertTrue(localDiff.toNormalizedRegionHint().contains("area ("))
     }
 }

@@ -2,6 +2,7 @@ package com.skydive.fold.core.llm
 
 import android.util.Log
 import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.perception.TimedVisualFrame
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -48,7 +49,8 @@ class GeminiClient(
     override suspend fun decideNextAction(
         systemPrompt: String,
         userPrompt: String,
-        screenshotBase64Jpeg: String?
+        screenshotBase64Jpeg: String?,
+        recentVisualFrames: List<TimedVisualFrame>
     ): LlmResponse = withContext(Dispatchers.IO) {
         val rawRequested = modelId.trim().removePrefix("models/")
         val requested = if (rawRequested.isBlank() || com.skydive.fold.core.config.isRetiredGeminiModel(rawRequested)) {
@@ -82,7 +84,7 @@ class GeminiClient(
                 break
             }
             try {
-                val res = callSingleModel(candidateModel, systemPrompt, userPrompt, screenshotBase64Jpeg)
+                val res = callSingleModel(candidateModel, systemPrompt, userPrompt, screenshotBase64Jpeg, recentVisualFrames)
                 rememberHealthyModel(cacheKey, candidateModel)
                 return@withContext res
             } catch (e: RetryableGeminiException) {
@@ -106,6 +108,7 @@ class GeminiClient(
         systemPrompt: String,
         userPrompt: String,
         screenshotBase64Jpeg: String?,
+        recentVisualFrames: List<TimedVisualFrame> = emptyList(),
         omitThinkingConfig: Boolean = false
     ): LlmResponse {
         val started = System.currentTimeMillis()
@@ -114,7 +117,28 @@ class GeminiClient(
 
         val parts = buildJsonArray {
             add(buildJsonObject { put("text", userPrompt) })
+            val nowMs = System.currentTimeMillis()
+            recentVisualFrames.takeLast(3).forEachIndexed { idx, frame ->
+                if (frame.jpegBase64.isNotBlank()) {
+                    val agoSec = "%.1f".format(((nowMs - frame.timestampMs).coerceAtLeast(0L)) / 1000.0)
+                    add(buildJsonObject { put("text", "[VISUAL HISTORY FRAME #${idx + 1} (-${agoSec}s, ${frame.regionHint})]:") })
+                    add(
+                        buildJsonObject {
+                            put(
+                                "inlineData",
+                                buildJsonObject {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", frame.jpegBase64)
+                                }
+                            )
+                        }
+                    )
+                }
+            }
             if (!screenshotBase64Jpeg.isNullOrBlank()) {
+                if (recentVisualFrames.isNotEmpty()) {
+                    add(buildJsonObject { put("text", "[CURRENT LIVE SCREEN NOW (0.0s)]:") })
+                }
                 add(
                     buildJsonObject {
                         put(

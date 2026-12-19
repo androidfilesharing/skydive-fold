@@ -65,7 +65,19 @@ fun triggerSkydiveSummon(initialCommand: String? = null) {
             }
         } else {
             app.voiceController.stopHandsFree()
-            live.startSession(enableMic = true, initialTextPrompt = cleanCmd.ifBlank { null })
+            val proj = app.mediaProjectionEngine
+            if (cfg.enableMediaProjectionVision && !proj.isActive.value && !proj.sessionDeclinedByUser) {
+                app.startActivity(
+                    com.skydive.fold.MediaProjectionPermissionActivity.createIntent(
+                        context = app,
+                        startLiveAfter = true,
+                        enableMic = true,
+                        initialPrompt = cleanCmd.ifBlank { null }
+                    )
+                )
+            } else {
+                live.startSession(enableMic = true, initialTextPrompt = cleanCmd.ifBlank { null })
+            }
         }
     } else if (cleanCmd.isNotBlank()) {
         app.orchestrator.submitCommand(cleanCmd)

@@ -94,6 +94,7 @@ data class AgentConfig(
     val enableWakeWord: Boolean = false,
     val autoDuckMediaDuringLive: Boolean = true,
     val enableShizukuBackend: Boolean = true,
+    val enableMediaProjectionVision: Boolean = true,
     val enableLiveAutonomousDelegation: Boolean = true,
     val preferGlmForAutonomousBrain: Boolean = true
 ) {
@@ -362,6 +363,7 @@ class AgentConfigStore(context: Context) {
             enableWakeWord = prefs.getBoolean("enable_wake_word", false),
             autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
+            enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
             enableLiveAutonomousDelegation = prefs.getBoolean("enable_live_autonomous_delegation", true),
             preferGlmForAutonomousBrain = prefs.getBoolean("prefer_glm_autonomous_brain", true)
         )
@@ -404,6 +406,7 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_wake_word", c.enableWakeWord)
             .putBoolean("auto_volume_dip_live_v3", c.autoDuckMediaDuringLive)
             .putBoolean("enable_shizuku_backend", c.enableShizukuBackend)
+            .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)
             .putBoolean("enable_live_autonomous_delegation", c.enableLiveAutonomousDelegation)
             .putBoolean("prefer_glm_autonomous_brain", c.preferGlmForAutonomousBrain)
         CloudProvider.entries.forEach { p ->

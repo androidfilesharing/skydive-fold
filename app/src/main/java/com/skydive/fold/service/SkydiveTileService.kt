@@ -59,7 +59,7 @@ class SkydiveTileService : TileService() {
             SkydiveAccessibilityService.instance?.dismissNotificationShade()
             app.voiceController.stopHandsFree()
             SkydiveAccessibilityService.instance?.showOrbOverlay()
-            app.liveEngine.startSession(enableMic = true)
+            app.liveEngine.toggleLiveSession()
         } else {
             SkydiveAccessibilityService.toggleOverlay()
         }

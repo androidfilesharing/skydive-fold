@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission
@@ -103,6 +104,21 @@
             android:name=".service.SkydiveVoiceSessionService"
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <!-- Zero-UI MediaProjection 30 FPS Real-Time Vision Grant Activity -->
+        <activity
+            android:name=".MediaProjectionPermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Official Android 14-16 MediaProjection Real-Time 30 FPS Vision Foreground Service -->
+        <service
+            android:name=".service.MediaProjectionVisionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Optional Battery-Smart Local Wake Word ("Hai Sky") Foreground Service -->
         <service

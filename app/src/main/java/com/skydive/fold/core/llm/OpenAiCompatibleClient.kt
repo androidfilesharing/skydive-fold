@@ -2,6 +2,7 @@ package com.skydive.fold.core.llm
 
 import android.util.Log
 import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.perception.TimedVisualFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -55,7 +56,8 @@ class OpenAiCompatibleClient(
     override suspend fun decideNextAction(
         systemPrompt: String,
         userPrompt: String,
-        screenshotBase64Jpeg: String?
+        screenshotBase64Jpeg: String?,
+        recentVisualFrames: List<TimedVisualFrame>
     ): LlmResponse = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trimEnd('/')
         val isZaiFamily = cleanBase.contains("api.z.ai/api/")
@@ -76,12 +78,22 @@ class OpenAiCompatibleClient(
         var lastErr: Exception? = null
         for ((idx, currentBase) in endpointsToTry.withIndex()) {
             try {
-                val res = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, screenshotBase64Jpeg)
+                val res = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, screenshotBase64Jpeg, recentVisualFrames)
                 if (isZaiFamily) rememberStickyZaiBase(zaiKeyHash, currentBase)
                 return@withContext res
             } catch (e: IOException) {
                 lastErr = e
                 val msg = e.message.orEmpty()
+                // If an endpoint accepts 1 image_url but rejects multi-image arrays with HTTP 400, retry with current frame first!
+                if (recentVisualFrames.isNotEmpty() && !screenshotBase64Jpeg.isNullOrBlank() && msg.contains("API 400")) {
+                    val singleImgAttempt = runCatching {
+                        callCompletionEndpoint(currentBase, systemPrompt, userPrompt, screenshotBase64Jpeg, emptyList())
+                    }.getOrNull()
+                    if (singleImgAttempt != null) {
+                        if (isZaiFamily) rememberStickyZaiBase(zaiKeyHash, currentBase)
+                        return@withContext singleImgAttempt
+                    }
+                }
                 // Graceful text-only retry if a custom/text-only model rejects image_url with HTTP 400
                 if (!screenshotBase64Jpeg.isNullOrBlank() &&
                     msg.contains("API 400") &&
@@ -91,7 +103,7 @@ class OpenAiCompatibleClient(
                         msg.contains("content", ignoreCase = true))
                 ) {
                     Log.w(TAG, "Model $modelId rejected image_url on $currentBase; retrying cleanly with rich UI Tree text")
-                    val textRes = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, null)
+                    val textRes = callCompletionEndpoint(currentBase, systemPrompt, userPrompt, null, emptyList())
                     if (isZaiFamily) rememberStickyZaiBase(zaiKeyHash, currentBase)
                     return@withContext textRes
                 }
@@ -113,10 +125,12 @@ class OpenAiCompatibleClient(
         activeBaseUrl: String,
         systemPrompt: String,
         userPrompt: String,
-        screenshotBase64Jpeg: String?
+        screenshotBase64Jpeg: String?,
+        recentVisualFrames: List<TimedVisualFrame> = emptyList()
     ): LlmResponse {
         val started = System.currentTimeMillis()
         val endpoint = "$activeBaseUrl/chat/completions"
+        val detailMode = if (reasoningEffort.equals("high", ignoreCase = true) || reasoningEffort.equals("max", ignoreCase = true)) "high" else "auto"
 
         val userContent: Any = if (!screenshotBase64Jpeg.isNullOrBlank()) {
             buildJsonArray {
@@ -126,6 +140,38 @@ class OpenAiCompatibleClient(
                         put("text", userPrompt)
                     }
                 )
+                val nowMs = System.currentTimeMillis()
+                recentVisualFrames.takeLast(3).forEachIndexed { idx, frame ->
+                    if (frame.jpegBase64.isNotBlank()) {
+                        val agoSec = "%.1f".format(((nowMs - frame.timestampMs).coerceAtLeast(0L)) / 1000.0)
+                        add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", "[VISUAL HISTORY FRAME #${idx + 1} (-${agoSec}s, ${frame.regionHint})]:")
+                            }
+                        )
+                        add(
+                            buildJsonObject {
+                                put("type", "image_url")
+                                put(
+                                    "image_url",
+                                    buildJsonObject {
+                                        put("url", "data:image/jpeg;base64,${frame.jpegBase64}")
+                                        put("detail", "auto")
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+                if (recentVisualFrames.isNotEmpty()) {
+                    add(
+                        buildJsonObject {
+                            put("type", "text")
+                            put("text", "[CURRENT LIVE SCREEN NOW (0.0s)]:")
+                        }
+                    )
+                }
                 add(
                     buildJsonObject {
                         put("type", "image_url")
@@ -133,7 +179,7 @@ class OpenAiCompatibleClient(
                             "image_url",
                             buildJsonObject {
                                 put("url", "data:image/jpeg;base64,$screenshotBase64Jpeg")
-                                put("detail", if (reasoningEffort.equals("high", ignoreCase = true) || reasoningEffort.equals("max", ignoreCase = true)) "high" else "auto")
+                                put("detail", detailMode)
                             }
                         )
                     }

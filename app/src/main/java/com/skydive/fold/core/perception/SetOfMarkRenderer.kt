@@ -217,22 +217,43 @@ object SetOfMarkRenderer {
 
     private fun drawNormalizedRulerTicks(canvas: Canvas, outW: Int, outH: Int) {
         val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(120, 56, 189, 248)
-            strokeWidth = 1.5f
+            color = Color.argb(150, 56, 189, 248)
+            strokeWidth = 1.6f
+        }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(175, 15, 23, 42)
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(190, 226, 232, 240)
-            textSize = 14f
+            color = Color.argb(235, 241, 245, 249)
+            textSize = 13.5f
             isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
         }
+        // All-4-edge (Top, Bottom, Left, Right) 0..1000 proportional calibration ticks so
+        // vision models locate exact (x, y) coordinates anywhere on large unfolded screens without parallax!
         for (norm in 100..900 step 100) {
             val x = (norm / 1000f) * outW
             val y = (norm / 1000f) * outH
-            canvas.drawLine(x, 0f, x, 10f, tickPaint)
-            canvas.drawLine(0f, y, 10f, y, tickPaint)
-            if (norm % 200 == 0) {
-                canvas.drawText(norm.toString(), x - 12f, 24f, labelPaint)
-                canvas.drawText(norm.toString(), 12f, y + 5f, labelPaint)
+            // Top & Bottom ticks
+            canvas.drawLine(x, 0f, x, 11f, tickPaint)
+            canvas.drawLine(x, outH - 11f, x, outH.toFloat(), tickPaint)
+            // Left & Right ticks
+            canvas.drawLine(0f, y, 11f, y, tickPaint)
+            canvas.drawLine(outW - 11f, y, outW.toFloat(), y, tickPaint)
+
+            if (norm % 200 == 0 || norm == 500) {
+                val txt = norm.toString()
+                // Top & Bottom labels
+                canvas.drawRoundRect(RectF(x - 16f, 12f, x + 16f, 28f), 4f, 4f, pillPaint)
+                canvas.drawText(txt, x, 24.5f, labelPaint)
+                canvas.drawRoundRect(RectF(x - 16f, outH - 28f, x + 16f, outH - 12f), 4f, 4f, pillPaint)
+                canvas.drawText(txt, x, outH - 15.5f, labelPaint)
+                // Left & Right labels
+                canvas.drawRoundRect(RectF(12f, y - 8f, 44f, y + 8f), 4f, 4f, pillPaint)
+                canvas.drawText(txt, 28f, y + 4.5f, labelPaint)
+                canvas.drawRoundRect(RectF(outW - 44f, y - 8f, outW - 12f, y + 8f), 4f, 4f, pillPaint)
+                canvas.drawText(txt, outW - 28f, y + 4.5f, labelPaint)
             }
         }
     }
