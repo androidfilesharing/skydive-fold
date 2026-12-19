@@ -243,6 +243,7 @@ class SkydiveAccessibilityService :
         SkydiveApp.instance.liveEngine.stopSession("Service destroyed")
         SkydiveApp.instance.liveEngine.attachBridge(null)
         SkydiveApp.instance.orchestrator.attachBridge(null)
+        com.skydive.fold.core.llm.LocalGgufRuntime.onShutdown()
         SkydiveApp.instance.voiceController.stopHandsFree()
         SkydiveApp.instance.voiceController.stopSpeaking()
         WakeWordForegroundService.stop(applicationContext)
@@ -259,6 +260,7 @@ class SkydiveAccessibilityService :
         cachedScreenshotTriple = null
         cachedInstalledAppsHint = null
         SkydiveHttpClient.evictIdleConnections()
+        com.skydive.fold.core.llm.LocalGgufRuntime.onTrimMemory(level)
         mainExecutor.execute {
             if (SkydiveApp.instance.orchestrator.uiState.value.visualAnnotation == null) {
                 detachAnnotationView()

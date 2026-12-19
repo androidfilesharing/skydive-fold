@@ -3,6 +3,7 @@
 .kotlin/
 build/
 app/build/
+app/.cxx/
 captures/
 *.apk
 *.aab
@@ -19,6 +20,9 @@ local.properties
 *.pem
 *.env
 .env*
+
+# Fetched official llama.cpp sources (pinned and downloaded at build time)
+third_party/llama.cpp/
 
 # IDE files
 .idea/

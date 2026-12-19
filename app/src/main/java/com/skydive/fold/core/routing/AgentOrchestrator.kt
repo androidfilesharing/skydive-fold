@@ -4,6 +4,8 @@ import android.util.Log
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.config.AgentMode
 import com.skydive.fold.core.llm.LlmClientFactory
+import com.skydive.fold.core.llm.LlmProviderKind
+import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.SystemPrompts
 import com.skydive.fold.core.safety.OnDeviceConfirmationPolicy
 import com.skydive.fold.core.memory.ExecutionTier
@@ -100,6 +102,7 @@ class AgentOrchestrator(
         confirmationGate = null
         handoffResumeGate?.complete(false)
         handoffResumeGate = null
+        LocalGgufRuntime.cancelGeneration()
         activeJob?.cancel()
         activeJob = null
         _uiState.update {
@@ -283,14 +286,18 @@ class AgentOrchestrator(
                 }
             }
 
-            // Layer 1: Direct Gemini Cloud fallback for typed commands
-            val apiKey = cfg.activeApiKey
-            if (apiKey.isBlank()) {
+            // Layer 1: Provider loop for typed commands (cloud or on-device GGUF)
+            if (!cfg.hasInferenceReady) {
+                val local = cfg.provider == LlmProviderKind.ON_DEVICE_GGUF
                 _uiState.update {
                     it.copy(
                         phase = AgentPhase.ERROR,
-                        statusHeadline = "API key missing",
-                        detailMessage = "Add an API key for the selected provider in Settings."
+                        statusHeadline = if (local) "GGUF model missing" else "API key missing",
+                        detailMessage = if (local) {
+                            "Select a .gguf model in Settings. No API key or internet is required."
+                        } else {
+                            "Add an API key for the selected provider in Settings."
+                        }
                     )
                 }
                 return
@@ -301,10 +308,13 @@ class AgentOrchestrator(
             val maxSteps = 16
             var totalCost = 0.0
             var stepsDone = 0
+            val localGguf = cfg.provider == LlmProviderKind.ON_DEVICE_GGUF
+            val inferenceTier = if (localGguf) ExecutionTier.LOCAL_GGUF else ExecutionTier.CLOUD_FRONTIER
+            val includeScreenshot = !localGguf
 
             for (step in 1..maxSteps) {
                 _uiState.update { it.copy(phase = AgentPhase.THINKING, stepNumber = step, statusHeadline = "Step $step...") }
-                val snap = currentBridge.captureSnapshot(includeScreenshot = true, forceFresh = true, drawMarks = true)
+                val snap = currentBridge.captureSnapshot(includeScreenshot = includeScreenshot, forceFresh = true, drawMarks = includeScreenshot)
                 if (snap.isFlagSecureDetected) {
                     val resumed = pauseForSecureHandoff("Secure screen detected. Finish this step yourself.")
                     if (!resumed) return
@@ -321,13 +331,13 @@ class AgentOrchestrator(
                 val resp = client.decideNextAction(
                     systemPrompt = sysPrompt,
                     userPrompt = userPrompt,
-                    screenshotBase64Jpeg = snap.screenshotBase64Jpeg
+                    screenshotBase64Jpeg = if (includeScreenshot) snap.screenshotBase64Jpeg else null
                 )
                 totalCost += resp.estimatedCostUsd
                 _uiState.update {
                     it.copy(
-                        activeTier = ExecutionTier.CLOUD_FRONTIER,
-                        cloudCallsMade = it.cloudCallsMade + 1,
+                        activeTier = inferenceTier,
+                        cloudCallsMade = if (localGguf) it.cloudCallsMade else it.cloudCallsMade + 1,
                         sessionCostUsd = it.sessionCostUsd + resp.estimatedCostUsd,
                         lastLatencyMs = resp.latencyMs
                     )
@@ -348,7 +358,7 @@ class AgentOrchestrator(
                     memory.recordCompletedTask(
                         TaskRecord(
                             goal = goal,
-                            dominantTier = ExecutionTier.CLOUD_FRONTIER,
+                            dominantTier = inferenceTier,
                             stepsCount = stepsDone,
                             totalLatencyMs = System.currentTimeMillis() - startedAt,
                             estimatedCostUsd = totalCost,
@@ -414,7 +424,7 @@ class AgentOrchestrator(
                 delay(280L)
                 val afterSnap = currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
                 memory.recordStep(
-                    tier = ExecutionTier.CLOUD_FRONTIER,
+                    tier = inferenceTier,
                     actionSummary = action.label,
                     outcome = out,
                     latencyMs = resp.latencyMs,

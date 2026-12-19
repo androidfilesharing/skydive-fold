@@ -88,7 +88,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Choose a provider, model, and API key. Gemini Live voice stays available when Gemini is selected.",
+                text = "Choose a provider. Cloud providers need an API key. On-device GGUF runs offline with a local model file.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ext.textSecondary
             )
@@ -96,29 +96,40 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
 
         SectionLabel("AI provider")
         MinimalCard {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(ext.surfaceElevated)
                     .padding(4.dp)
             ) {
-                LlmProviderKind.entries.forEach { kind ->
-                    BoxChip(
-                        label = kind.label,
-                        selected = config.provider == kind,
-                        modifier = Modifier.weight(1f),
-                        onClick = { store.update { it.copy(provider = kind) } }
-                    )
+                LlmProviderKind.entries.chunked(2).forEach { rowKinds ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        rowKinds.forEach { kind ->
+                            BoxChip(
+                                label = kind.label,
+                                selected = config.provider == kind,
+                                modifier = Modifier.weight(1f),
+                                onClick = { store.update { it.copy(provider = kind) } }
+                            )
+                        }
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+            if (config.provider == LlmProviderKind.ON_DEVICE_GGUF) {
+                SettingsGgufSection()
+            } else {
             val currentKey = when (config.provider) {
                 LlmProviderKind.GEMINI -> config.geminiApiKey
                 LlmProviderKind.OPENAI_COMPATIBLE -> config.openaiApiKey
                 LlmProviderKind.ANTHROPIC -> config.anthropicApiKey
+                LlmProviderKind.ON_DEVICE_GGUF -> ""
             }
             var draftKey by remember(config.provider, currentKey) { mutableStateOf(currentKey) }
             LaunchedEffect(draftKey, config.provider) {
@@ -129,6 +140,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                         LlmProviderKind.GEMINI -> it.copy(geminiApiKey = draftKey.trim())
                         LlmProviderKind.OPENAI_COMPATIBLE -> it.copy(openaiApiKey = draftKey.trim())
                         LlmProviderKind.ANTHROPIC -> it.copy(anthropicApiKey = draftKey.trim())
+                        LlmProviderKind.ON_DEVICE_GGUF -> it
                     }
                 }
             }
@@ -176,6 +188,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 LlmProviderKind.GEMINI -> config.customGeminiModel
                 LlmProviderKind.OPENAI_COMPATIBLE -> config.openaiModel
                 LlmProviderKind.ANTHROPIC -> config.anthropicModel
+                LlmProviderKind.ON_DEVICE_GGUF -> config.localGgufFileName
             }
             var draftModel by remember(config.provider, currentModel) { mutableStateOf(currentModel) }
             LaunchedEffect(draftModel, config.provider) {
@@ -186,6 +199,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                         LlmProviderKind.GEMINI -> it.copy(customGeminiModel = draftModel.trim())
                         LlmProviderKind.OPENAI_COMPATIBLE -> it.copy(openaiModel = draftModel.trim())
                         LlmProviderKind.ANTHROPIC -> it.copy(anthropicModel = draftModel.trim())
+                        LlmProviderKind.ON_DEVICE_GGUF -> it
                     }
                 }
             }
@@ -275,6 +289,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                     fontSize = 12.sp,
                     color = ext.textSecondary
                 )
+            }
             }
         }
 

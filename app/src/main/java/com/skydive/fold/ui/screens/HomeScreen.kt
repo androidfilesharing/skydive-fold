@@ -127,7 +127,9 @@ fun HomeScreen(
             statusTitle = when {
                 liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Ready" -> liveState.aiTranscript
                 liveState.isActive -> "Live is on — speak or tap the Orb to interrupt"
-                !config.hasCloudCredentials -> "Add an API key in Settings to start"
+                !config.hasInferenceReady && config.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF ->
+                    "Select a GGUF model in Settings to start"
+                !config.hasInferenceReady -> "Add an API key in Settings to start"
                 else -> homeMood.greetingBubble
             },
             brainLabel = brainBadge
@@ -136,7 +138,12 @@ fun HomeScreen(
         HeroControlCard(
             orbVisible = orbVisible,
             liveActive = liveState.isActive,
-            liveReady = config.hasCloudCredentials || config.hasGeminiLiveReady,
+            liveReady = config.hasInferenceReady || config.hasGeminiLiveReady,
+            setupHint = if (config.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF) {
+                "Select a GGUF model in Settings to enable offline Skydive."
+            } else {
+                "Add an API key in Settings to enable Skydive."
+            },
             readyToLaunch = effectivePermissions.accessibilityGranted,
             hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
             mode = uiState.mode,
@@ -178,6 +185,7 @@ private fun HeroControlCard(
     orbVisible: Boolean,
     liveActive: Boolean,
     liveReady: Boolean,
+    setupHint: String,
     readyToLaunch: Boolean,
     hardwareShortcutActive: Boolean,
     mode: AgentMode,
@@ -333,7 +341,7 @@ private fun HeroControlCard(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "Add an API key in Settings to enable Skydive.",
+                    text = setupHint,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f)

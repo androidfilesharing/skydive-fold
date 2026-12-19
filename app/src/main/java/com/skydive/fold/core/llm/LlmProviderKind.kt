@@ -15,5 +15,10 @@ enum class LlmProviderKind(val label: String, val defaultBaseUrl: String, val de
         label = "Anthropic",
         defaultBaseUrl = "https://api.anthropic.com",
         defaultModel = "claude-sonnet-4-5"
+    ),
+    ON_DEVICE_GGUF(
+        label = "On-Device GGUF (Offline)",
+        defaultBaseUrl = "",
+        defaultModel = "local-gguf"
     )
 }
