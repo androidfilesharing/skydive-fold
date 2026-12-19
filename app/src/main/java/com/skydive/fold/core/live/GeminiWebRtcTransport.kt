@@ -21,6 +21,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -85,7 +87,7 @@ class GeminiWebRtcTransport(
 
     interface Callbacks {
         fun onConnected(model: String)
-        fun onUserTranscript(text: String, isFinal: Boolean)
+        fun onUserTranscript(text: String, isFinal: Boolean, transcriptId: String = "")
         fun onAiTranscript(text: String, isFinal: Boolean)
         fun onAiSpeakingState(speaking: Boolean)
         fun onFunctionCall(callId: String, name: String, args: JsonObject)
@@ -134,6 +136,9 @@ class GeminiWebRtcTransport(
     private val transcriptSources = ConcurrentHashMap<String, String>()
     private val pendingFunctionSteps = ConcurrentHashMap<Int, PendingFunctionStep>()
     private val dispatchedCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val videoPushMutex = Mutex()
+    @Volatile
+    private var pushedFrameCount = 0
 
     @Volatile
     private var activeModel: String = ""
@@ -558,7 +563,7 @@ class GeminiWebRtcTransport(
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
                     if (source == "user") {
-                        callbacks.onUserTranscript(txt, isFinal)
+                        callbacks.onUserTranscript(txt, isFinal, trId)
                     } else {
                         callbacks.onAiSpeakingState(!isFinal)
                         callbacks.onAiTranscript(txt, isFinal)
@@ -571,13 +576,14 @@ class GeminiWebRtcTransport(
             }
 
             "input.transcript.delta", "input.transcript" -> {
+                val trId = obj["transcript_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val txt = obj["delta"]?.jsonPrimitive?.contentOrNull
                     ?: obj["text"]?.jsonPrimitive?.contentOrNull
                     ?: ""
                 val isFinal = eventType == "input.transcript" ||
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
-                    callbacks.onUserTranscript(txt, isFinal)
+                    callbacks.onUserTranscript(txt, isFinal, trId)
                 }
             }
 
@@ -746,25 +752,43 @@ class GeminiWebRtcTransport(
         }
     }
 
+    /**
+     * Pushes a fresh post-action screen frame onto the WebRTC video track immediately BEFORE sending
+     * `function_result`, so Gemini never judges an action from a stale 1s-old video frame!
+     */
+    suspend fun pushImmediateScreenFrame() {
+        if (closed || videoSource == null) return
+        withContext(Dispatchers.Default) {
+            pushSingleVideoFrameLocked()
+        }
+    }
+
     private fun startScreenVideoPushLoop() {
         videoPushJob?.cancel()
         // CRITICAL: org.webrtc.VideoSource silently drops ALL onFrameCaptured() calls until onCapturerStarted(true) is signaled!
         runCatching { videoSource?.capturerObserver?.onCapturerStarted(true) }
-        var frameCount = 0
+        pushedFrameCount = 0
         videoPushJob = frameScope.launch {
             while (isActive && !closed) {
-                val bmp = runCatching { callbacks.captureVideoBitmap() }.getOrNull()
-                if (bmp != null && !bmp.isRecycled) {
-                    try {
-                        frameCount++
-                        pushBitmapFrame(bmp, frameCount)
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Video frame push warning: ${t.message}")
-                    } finally {
-                        runCatching { bmp.recycle() }
-                    }
-                }
+                pushSingleVideoFrameLocked()
                 delay(950L) // ~1.05 FPS matches Gemini Live native video cadence with low battery/CPU!
+            }
+        }
+    }
+
+    private suspend fun pushSingleVideoFrameLocked() {
+        if (closed) return
+        videoPushMutex.withLock {
+            if (closed) return
+            val bmp = runCatching { callbacks.captureVideoBitmap() }.getOrNull() ?: return
+            if (bmp.isRecycled) return
+            try {
+                val nextNum = ++pushedFrameCount
+                pushBitmapFrame(bmp, nextNum)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Video frame push warning: ${t.message}")
+            } finally {
+                runCatching { bmp.recycle() }
             }
         }
     }

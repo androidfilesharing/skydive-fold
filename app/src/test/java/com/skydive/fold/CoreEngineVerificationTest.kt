@@ -7,6 +7,7 @@ import com.skydive.fold.core.fold.FoldPosture
 import com.skydive.fold.core.fold.OrbPositionPlanner
 import com.skydive.fold.core.fold.PixelRect
 import com.skydive.fold.core.live.LiveSpeechPolicy
+import com.skydive.fold.core.live.LiveTurnActionTracker
 import com.skydive.fold.core.llm.LlmJsonParser
 import com.skydive.fold.core.llm.TokenUsage
 import com.skydive.fold.core.memory.ExecutionTier
@@ -379,5 +380,51 @@ class CoreEngineVerificationTest {
         )
         assertNotNull(tapDodge)
         assertEquals("top_right", tapDodge!!.name)
+    }
+
+    @Test
+    fun liveTurnActionTrackerPreventsCommandLoopsWhileAllowingExplicitMultiStep() {
+        val tracker = LiveTurnActionTracker()
+        val pkg = "com.shopee.id"
+
+        // 1. Plain "scroll ke bawah" -> only 1 swipe allowed per user turn
+        tracker.onUserSpeech("turn-1", "scroll ke bawah")
+        assertTrue(tracker.checkAndRecord("swipe_screen", pkg, argKey = "down", nowMs = 1000L).allowed)
+        assertFalse(tracker.checkAndRecord("swipe_screen", pkg, argKey = "down", nowMs = 1400L).allowed)
+
+        // 2. New user turn resets limits; "kembali" -> only 1 back press allowed
+        tracker.onUserSpeech("turn-2", "kembali")
+        assertTrue(tracker.checkAndRecord("system_key", pkg, argKey = "back", nowMs = 2000L).allowed)
+        assertFalse(tracker.checkAndRecord("system_key", pkg, argKey = "back", nowMs = 2400L).allowed)
+
+        // 3. Explicit repeat count "kembali dua kali" -> allows 2, blocks 3rd
+        tracker.onUserSpeech("turn-3", "kembali dua kali")
+        assertTrue(tracker.checkAndRecord("system_key", pkg, argKey = "back", nowMs = 3000L).allowed)
+        assertTrue(tracker.checkAndRecord("system_key", pkg, argKey = "back", nowMs = 3400L).allowed)
+        assertFalse(tracker.checkAndRecord("system_key", pkg, argKey = "back", nowMs = 3800L).allowed)
+
+        // 4. Explicit multi-scroll intent "cari paling murah" -> allows up to 4 swipes
+        tracker.onUserSpeech("turn-4", "cari paling murah")
+        repeat(4) { idx ->
+            assertTrue(
+                "Expected swipe #${idx + 1} to be allowed for multi-scroll intent",
+                tracker.checkAndRecord("swipe_screen", pkg, argKey = "down", nowMs = 4000L + idx * 300L).allowed
+            )
+        }
+        assertFalse(tracker.checkAndRecord("swipe_screen", pkg, argKey = "down", nowMs = 5500L).allowed)
+
+        // 5. Same-spot tap_xy spam on same screen (e.g. (250, 583) then (250, 600)) is blocked
+        tracker.onUserSpeech("turn-5", "flash sale itu pencet")
+        assertTrue(tracker.checkAndRecord("tap_xy", pkg, xNorm = 250, yNorm = 583, nowMs = 6000L).allowed)
+        assertFalse(tracker.checkAndRecord("tap_xy", pkg, xNorm = 250, yNorm = 600, nowMs = 6500L).allowed)
+
+        // 6. Back-to-back inspect_screen within cooldown on same app is suppressed
+        tracker.onUserSpeech("turn-6", "buka Shopee")
+        assertTrue(tracker.checkAndRecord("open_app", pkg, argKey = "shopee", nowMs = 7000L).allowed)
+        assertFalse(tracker.checkAndRecord("open_app", pkg, argKey = "shopee", nowMs = 7200L).allowed)
+        assertTrue(tracker.checkAndRecord("inspect_screen", pkg, nowMs = 7400L).allowed)
+        val cachedInspect = tracker.checkAndRecord("inspect_screen", pkg, nowMs = 8200L)
+        assertFalse(cachedInspect.allowed)
+        assertEquals("INSPECT_CACHED", cachedInspect.blockReason)
     }
 }

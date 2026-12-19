@@ -741,3 +741,188 @@ object LiveSpeechPolicy {
             .replace(Regex("\\s+"), " ")
             .trim()
 }
+
+/**
+ * Per-turn deterministic circuit breaker for Gemini Live tool calls.
+ * Prevents phantom repeat loops (e.g., 7x swipe_screen, 5x tap_xy on the same spot, or 8x Back)
+ * while still honoring explicit multi-step user requests ("cari termurah", "geser 3 kali", etc.)
+ * and always allowing fresh commands on the next user utterance.
+ */
+class LiveTurnActionTracker {
+
+    data class Decision(
+        val allowed: Boolean,
+        val blockReason: String = ""
+    )
+
+    private data class RecordedAction(
+        val toolName: String,
+        val packageName: String,
+        val argKey: String,
+        val xNorm: Int,
+        val yNorm: Int,
+        val atMs: Long
+    )
+
+    private var currentTurnKey: String? = null
+    private var currentTurnText: String = ""
+    private val actionsInTurn = mutableListOf<RecordedAction>()
+
+    fun onUserSpeech(turnKey: String?, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val isNewTurn = turnKey.isNullOrBlank() || turnKey != currentTurnKey
+        if (isNewTurn) {
+            currentTurnKey = turnKey
+            currentTurnText = clean
+            actionsInTurn.clear()
+        } else if (!currentTurnText.endsWith(clean)) {
+            currentTurnText = (currentTurnText + " " + clean).trim().takeLast(240)
+        }
+    }
+
+    fun resetTurn() {
+        currentTurnKey = null
+        currentTurnText = ""
+        actionsInTurn.clear()
+    }
+
+    fun checkAndRecord(
+        toolName: String,
+        packageName: String,
+        argKey: String = "",
+        xNorm: Int = -1,
+        yNorm: Int = -1,
+        nowMs: Long = System.currentTimeMillis()
+    ): Decision {
+        val normPkg = packageName.trim().lowercase(Locale.ROOT)
+        val normKey = argKey.trim().lowercase(Locale.ROOT)
+        val explicitCount = extractExplicitRepeatCount(currentTurnText)
+
+        when (toolName) {
+            "system_key" -> {
+                val maxAllowed = (explicitCount ?: 1).coerceIn(1, 3)
+                val sameKeyCount = actionsInTurn.count { it.toolName == "system_key" && it.argKey == normKey }
+                if (sameKeyCount >= maxAllowed) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "ACTION_ALREADY_DONE: Tombol '$normKey' sudah ditekan ${sameKeyCount}x pada perintah ini dan frame layar terbaru sudah dikirim. HENTIKAN aksi sekarang dan tunggu perintah baru pengguna."
+                    )
+                }
+            }
+
+            "swipe_screen" -> {
+                val multiScrollIntent = hasMultiScrollIntent(currentTurnText)
+                val maxAllowed = when {
+                    explicitCount != null -> explicitCount.coerceIn(1, 5)
+                    multiScrollIntent -> 4
+                    else -> 1
+                }
+                val sameDirCount = actionsInTurn.count { it.toolName == "swipe_screen" && it.argKey == normKey }
+                if (sameDirCount >= maxAllowed) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "ACTION_ALREADY_DONE: Layar sudah digulir ${sameDirCount}x ke '$normKey' dan layar terbaru sudah dikirim. BERHENTI menggulir sekarang dan tunggu perintah pengguna."
+                    )
+                }
+            }
+
+            "tap_xy", "double_tap" -> {
+                if (xNorm >= 0 && yNorm >= 0) {
+                    val maxAllowed = (explicitCount ?: 1).coerceIn(1, 3)
+                    val nearCount = actionsInTurn.count { prev ->
+                        prev.toolName == toolName &&
+                            prev.packageName == normPkg &&
+                            prev.xNorm >= 0 && prev.yNorm >= 0 &&
+                            kotlin.math.abs(prev.xNorm - xNorm) + kotlin.math.abs(prev.yNorm - yNorm) <= 75
+                    }
+                    if (nearCount >= maxAllowed) {
+                        return Decision(
+                            allowed = false,
+                            blockReason = "ACTION_ALREADY_DONE: Titik sekitar ($xNorm,$yNorm) di layar ini sudah diketuk. DILARANG mengulang ketukan yang sama — tunggu perintah pengguna."
+                        )
+                    }
+                }
+            }
+
+            "tap_element" -> {
+                val maxAllowed = (explicitCount ?: 1).coerceIn(1, 2)
+                val sameTargetCount = actionsInTurn.count { prev ->
+                    prev.toolName == "tap_element" &&
+                        prev.packageName == normPkg &&
+                        prev.argKey == normKey && normKey.isNotEmpty()
+                }
+                if (sameTargetCount >= maxAllowed) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "ACTION_ALREADY_DONE: Elemen tersebut sudah diketuk pada perintah ini. Tunggu perintah pengguna berikutnya."
+                    )
+                }
+            }
+
+            "open_app", "deep_action" -> {
+                val sameCount = actionsInTurn.count { it.toolName == toolName && it.argKey == normKey && normKey.isNotEmpty() }
+                if (sameCount >= 1) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "ACTION_ALREADY_DONE: '$normKey' sudah dijalankan pada perintah ini."
+                    )
+                }
+            }
+
+            "device_control" -> {
+                val repeatableCtrl = normKey in setOf("volume_up", "volume_down", "brightness_up", "brightness_down", "media_next", "media_previous")
+                val maxAllowed = if (repeatableCtrl) (explicitCount ?: 1).coerceIn(1, 4) else 1
+                val sameCount = actionsInTurn.count { it.toolName == "device_control" && it.argKey == normKey }
+                if (sameCount >= maxAllowed) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "ACTION_ALREADY_DONE: Kontrol '$normKey' sudah dijalankan pada perintah ini."
+                    )
+                }
+            }
+
+            "inspect_screen" -> {
+                val last = actionsInTurn.lastOrNull()
+                if (last != null && last.toolName == "inspect_screen" && last.packageName == normPkg && (nowMs - last.atMs) < 3_000L) {
+                    return Decision(
+                        allowed = false,
+                        blockReason = "INSPECT_CACHED"
+                    )
+                }
+            }
+        }
+
+        actionsInTurn.add(
+            RecordedAction(
+                toolName = toolName,
+                packageName = normPkg,
+                argKey = normKey,
+                xNorm = xNorm,
+                yNorm = yNorm,
+                atMs = nowMs
+            )
+        )
+        return Decision(allowed = true)
+    }
+
+    private fun extractExplicitRepeatCount(raw: String): Int? {
+        val clean = raw.lowercase(Locale.ROOT)
+        Regex("\\b(\\d)\\s*(?:kali|x)\\b").find(clean)?.let { m ->
+            return m.groupValues[1].toIntOrNull()?.coerceIn(1, 5)
+        }
+        return when {
+            Regex("\\bdua\\s+kali\\b").containsMatchIn(clean) -> 2
+            Regex("\\btiga\\s+kali\\b").containsMatchIn(clean) -> 3
+            Regex("\\bempat\\s+kali\\b").containsMatchIn(clean) -> 4
+            Regex("\\blima\\s+kali\\b").containsMatchIn(clean) -> 5
+            else -> null
+        }
+    }
+
+    private fun hasMultiScrollIntent(raw: String): Boolean {
+        val clean = raw.lowercase(Locale.ROOT)
+        return Regex("\\b(terus|sampai\\s+(?:bawah|atas|ketemu)|termurah|paling\\s+murah|bandingkan|cari\\s+harga|semua)\\b")
+            .containsMatchIn(clean)
+    }
+}
