@@ -324,16 +324,24 @@ class Skydive30ArchitectureVerificationTest {
         val chunk1 = """{"thought":"Draw whale","action":"draw_ink","draw_strokes":[[4,4,18,55,38,40,65,44,82,56],""".replace("\"", "\\\"")
         val chunk2 = """[2,3,30,22,34,16,38,22]]}""".replace("\"", "\\\"")
         val ssePayload = buildString {
+            appendLine("event: response.created")
+            appendLine("""data: {"type":"response.created","response":{"id":"resp_test_1"}}""")
+            appendLine()
+            appendLine("event: response.output_text.delta")
             appendLine("""data: {"type":"response.output_text.delta","delta":"$chunk1"}""")
             appendLine()
+            appendLine("event: response.output_text.delta")
             appendLine("""data: {"type":"response.output_text.delta","delta":"$chunk2"}""")
             appendLine()
+            appendLine("event: response.completed")
             appendLine("""data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"$escapedFinal"}]}],"usage":{"input_tokens":420,"output_tokens":68}}}""")
             appendLine()
             appendLine("data: [DONE]")
         }
-        val (parsedText, usage) = com.skydive.fold.core.llm.ChatGptResponsesClient.consumeResponsesSseStream(
-            ssePayload.byteInputStream(Charsets.UTF_8)
+        // Verify auto-detection parses SSE cleanly even when server omits or mislabels Content-Type!
+        val (parsedText, usage) = com.skydive.fold.core.llm.ChatGptResponsesClient.parseResponsesAutoDetectStreamOrJson(
+            stream = ssePayload.byteInputStream(Charsets.UTF_8),
+            contentTypeHeader = "application/json"
         ) { delta -> inkParser.feed(delta) }
         assertEquals(2, liveEmittedStrokes.size)
         assertEquals(4, liveEmittedStrokes[0].colorIndex)

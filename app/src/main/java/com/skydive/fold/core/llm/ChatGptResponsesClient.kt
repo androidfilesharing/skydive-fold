@@ -164,13 +164,13 @@ class ChatGptResponsesClient(
                 throw IOException("ChatGPT HTTP ${resp.code}: ${extractErrorDetail(errBody)}")
             }
 
-            val contentType = resp.header("Content-Type").orEmpty()
-            val parsedResult = if (contentType.contains("event-stream", ignoreCase = true)) {
-                consumeResponsesSseStream(resp.body!!.byteStream(), onStreamDelta)
-            } else {
-                val rawJson = resp.body?.string().orEmpty()
-                extractCompletedResponsesObject(LlmJsonParser.json.parseToJsonElement(rawJson).jsonObject)
-            }
+            val bodyStream = resp.body?.byteStream()
+                ?: throw IOException("Respons ChatGPT kosong")
+            val parsedResult = parseResponsesAutoDetectStreamOrJson(
+                stream = bodyStream,
+                contentTypeHeader = resp.header("Content-Type").orEmpty(),
+                onStreamDelta = onStreamDelta
+            )
 
             val latency = System.currentTimeMillis() - started
             Log.d(TAG, "ChatGPT OK ($activeModel) in ${latency}ms in=${parsedResult.second.inputTokens} out=${parsedResult.second.outputTokens} text=${parsedResult.first.take(160)}")
@@ -265,6 +265,36 @@ class ChatGptResponsesClient(
                 if (effort != null && effort in setOf("none", "minimal", "low", "medium", "high")) {
                     put("reasoning", buildJsonObject { put("effort", effort) })
                 }
+            }
+        }
+
+        /**
+         * Auto-detects SSE (`event: ...` / `data: ...`) vs single JSON (`{...}`) directly from the
+         * first non-whitespace byte of the response stream so missing or non-standard `Content-Type`
+         * headers from OpenAI / proxies NEVER break streaming `/v1/responses` parsing!
+         */
+        fun parseResponsesAutoDetectStreamOrJson(
+            stream: InputStream,
+            contentTypeHeader: String = "",
+            onStreamDelta: ((String) -> Unit)? = null
+        ): Pair<String, TokenUsage> {
+            if (contentTypeHeader.contains("event-stream", ignoreCase = true)) {
+                return consumeResponsesSseStream(stream, onStreamDelta)
+            }
+            val pushback = java.io.PushbackInputStream(stream.buffered(), 64)
+            val prefix = ByteArray(64)
+            val n = pushback.read(prefix)
+            if (n <= 0) throw IOException("Respons ChatGPT kosong")
+            pushback.unread(prefix, 0, n)
+
+            val preview = String(prefix, 0, n, Charsets.UTF_8)
+                .removePrefix("\uFEFF")
+                .trimStart()
+            return if (preview.startsWith("{")) {
+                val rawJson = pushback.readBytes().toString(Charsets.UTF_8)
+                extractCompletedResponsesObject(LlmJsonParser.json.parseToJsonElement(rawJson).jsonObject)
+            } else {
+                consumeResponsesSseStream(pushback, onStreamDelta)
             }
         }
 

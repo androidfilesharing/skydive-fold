@@ -57,17 +57,18 @@ data class ChatGptCatalogModel(
         get() = id.startsWith("realtime/", ignoreCase = true) || id.contains("realtime", ignoreCase = true)
 
     fun preferredFastEffort(): String? {
-        for (candidate in listOf("low", "minimal", "none")) {
+        // Match Freedive's ultra-fast priority: `none` -> `minimal` -> `low` (~1.2s-2.8s per turn!)
+        for (candidate in listOf("none", "minimal", "low")) {
             if (candidate in supportedEfforts) return candidate
         }
         return ChatGptOAuthManager.defaultFastEffortForSlug(id)
     }
 
     fun preferredDeepEffort(): String? {
-        for (candidate in listOf("high", "medium", "low")) {
+        for (candidate in listOf("medium", "low", "high")) {
             if (candidate in supportedEfforts) return candidate
         }
-        return if (ChatGptOAuthManager.defaultFastEffortForSlug(id) != null) "high" else null
+        return if (ChatGptOAuthManager.defaultFastEffortForSlug(id) != null) "medium" else null
     }
 }
 

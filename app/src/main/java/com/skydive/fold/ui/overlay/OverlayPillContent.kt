@@ -408,22 +408,13 @@ fun OverlayCaptionAndDrawerHud(
                     val isShowingUser = liveConfirm == null && !isShowingNotice && !isShowingAutonomous && !isShowingTool &&
                         liveState.isActive && liveState.aiTranscript.isBlank() && liveState.userTranscript.isNotBlank()
 
-                    // Cute 36dp Fluffy Sky mascot avatar on the left of the Pip-style pill!
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(SkydiveColors.PillSurface)
-                            .border(1.dp, Color(0x36C6B9FF), CircleShape)
-                    ) {
-                        Image(
-                            painter = painterResource(id = pillMood.drawableRes),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
+                    // Pure floating 38dp Fluffy Sky mascot avatar on the left of the pill (ZERO dark circle behind her!)
+                    Image(
+                        painter = painterResource(id = pillMood.drawableRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(38.dp)
+                    )
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(1.dp),

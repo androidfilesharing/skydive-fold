@@ -691,11 +691,11 @@ class AgentOrchestrator(
                 cfg,
                 primaryProvider,
                 ExecutionTier.CLOUD_FRONTIER,
-                effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null
+                effortOverride = if (primaryProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto") "low" else null
             )
             val cloudHighClient = when {
                 primaryProvider == CloudProvider.CHATGPT_OAUTH ->
-                    buildCloudClient(cfg, CloudProvider.CHATGPT_OAUTH, ExecutionTier.CLOUD_FRONTIER, effortOverride = "high")
+                    buildCloudClient(cfg, CloudProvider.CHATGPT_OAUTH, ExecutionTier.CLOUD_FRONTIER, effortOverride = "medium")
                 primaryProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto" ->
                     buildCloudClient(cfg, CloudProvider.ZAI_GLM, ExecutionTier.CLOUD_FRONTIER, effortOverride = "high")
                 primaryProvider == CloudProvider.GEMINI ->
@@ -707,7 +707,7 @@ class AgentOrchestrator(
                     cfg,
                     fbProvider,
                     ExecutionTier.CLOUD_FALLBACK,
-                    effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null
+                    effortOverride = if (fbProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto") "low" else null
                 )
             }
             val fallbackHighClient = when (fallbackProvider) {
@@ -1615,8 +1615,9 @@ class AgentOrchestrator(
             if (cloudClient == null && fallbackCloudClient == null) throw localAttempt.exceptionOrNull()!!
         }
 
-        // Dynamic adaptive reasoning: escalates Gemini (deepThinking=true) and GLM-5.4 ("high") whenever stuck!
-        val escalateReasoning = memory.working.value.unchangedStateStreak >= 1
+        // Dynamic adaptive reasoning: only escalate to heavier reasoning after 2 consecutive no-ops
+        // so fast models (GPT-6.2-Sol / Gemini / GLM-5.4) stay blazing fast on normal turns!
+        val escalateReasoning = memory.working.value.unchangedStateStreak >= 2
         val activePrimary = if (escalateReasoning) (cloudHighClient ?: cloudClient) else cloudClient
         val activeFallback = if (escalateReasoning) (fallbackHighClient ?: fallbackCloudClient) else fallbackCloudClient
 

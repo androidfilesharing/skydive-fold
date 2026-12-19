@@ -267,7 +267,7 @@ Summarize the user's recent session in 2-3 ultra-compact Bahasa Indonesia senten
                                 oauthManager = oauthMgr,
                                 modelId = chatGptModel,
                                 tier = tier,
-                                reasoningEffort = if (deepReasoning) "high" else null,
+                                reasoningEffort = if (deepReasoning) "medium" else null,
                                 realtimeChannel = runCatching { com.skydive.fold.SkydiveApp.instance.realtimePrewarmChannel }.getOrNull()
                             )
                         )

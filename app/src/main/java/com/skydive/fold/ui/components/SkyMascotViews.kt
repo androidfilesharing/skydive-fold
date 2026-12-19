@@ -172,60 +172,49 @@ fun SkyMascotOrbAvatar(
         contentAlignment = Alignment.Center,
         modifier = modifier.size(size)
     ) {
+        // Pure transparent floating Sky plushie (ZERO black/dark solid circle behind her!)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
-            val r = this.size.minDimension * 0.44f
+            val r = this.size.minDimension * 0.45f
 
-            // Soft dreamy pastel aura
-            if (isActiveOrListening || isSpinningWork || mood == SkyMood.DONE) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ringColor.copy(alpha = 0.42f + audio * 0.25f),
-                            Color(0xFFA78BFA).copy(alpha = 0.18f),
-                            Color.Transparent
-                        ),
-                        center = Offset(cx, cy),
-                        radius = r * (1.26f + audio * 0.22f)
-                    ),
-                    radius = r * (1.26f + audio * 0.22f),
-                    center = Offset(cx, cy)
-                )
-            }
-
-            // Cozy velvet Pip-Night cushion behind fluffy Sky so she stands out on both white & dark apps
+            // Subtle airy soft-shadow glow so white cloud fur stays gently separated on pure white apps
             drawCircle(
-                color = Color(0xF0222136),
-                radius = r * 0.94f,
-                center = Offset(cx, cy)
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        if (isActiveOrListening || isSpinningWork || mood == SkyMood.DONE) {
+                            ringColor.copy(alpha = 0.34f + audio * 0.24f)
+                        } else {
+                            Color(0x28222136)
+                        },
+                        Color.Transparent
+                    ),
+                    center = Offset(cx, cy + 2.dp.toPx()),
+                    radius = r * (1.12f + audio * 0.18f)
+                ),
+                radius = r * (1.12f + audio * 0.18f),
+                center = Offset(cx, cy + 2.dp.toPx())
             )
 
+            // Silky floating pastel comet arc ONLY while actively thinking/working
             if (isSpinningWork) {
                 rotate(degrees = spinDeg, pivot = Offset(cx, cy)) {
                     drawArc(
                         brush = Brush.sweepGradient(
                             0.0f to Color.Transparent,
-                            0.35f to SkydiveColors.Sky.copy(alpha = 0.6f),
-                            0.75f to SkydiveColors.DarkAccent,
+                            0.40f to SkydiveColors.Sky.copy(alpha = 0.55f),
+                            0.80f to SkydiveColors.DarkAccent,
                             1.0f to Color(0xFFFFE4E6),
                             center = Offset(cx, cy)
                         ),
                         startAngle = 0f,
-                        sweepAngle = 290f,
+                        sweepAngle = 250f,
                         useCenter = false,
-                        topLeft = Offset(cx - r * 0.96f, cy - r * 0.96f),
-                        size = Size(r * 1.92f, r * 1.92f),
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        topLeft = Offset(cx - r * 0.98f, cy - r * 0.98f),
+                        size = Size(r * 1.96f, r * 1.96f),
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
-            } else {
-                drawCircle(
-                    color = ringColor.copy(alpha = if (isActiveOrListening) 0.9f else 0.45f),
-                    radius = r * 0.94f,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = if (isActiveOrListening) 2.2.dp.toPx() else 1.3.dp.toPx())
-                )
             }
         }
 
@@ -234,7 +223,7 @@ fun SkyMascotOrbAvatar(
             contentDescription = "Sky (${mood.badgeText})",
             contentScale = ContentScale.Fit,
             modifier = Modifier
-                .size(size * 0.80f)
+                .size(size * 0.92f)
                 .offset { IntOffset(0, floatY.roundToInt()) }
                 .scale(dynamicScale)
         )
