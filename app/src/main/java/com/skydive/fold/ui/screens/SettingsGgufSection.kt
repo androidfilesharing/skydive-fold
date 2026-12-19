@@ -112,9 +112,16 @@ fun SettingsGgufSection() {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "Runs a local .gguf model with llama.cpp. No API key and no internet connection are required. Typed commands use the UI tree.",
+            text = "Runs a local .gguf model with llama.cpp. After a model is on the device, typed commands work with no API key and no internet. Typed commands use the UI tree.",
             fontSize = 12.sp,
             color = ext.textSecondary
+        )
+
+        SettingsGgufHunterSection(
+            onStatus = { ok, msg ->
+                importOk = ok
+                importMsg = msg
+            }
         )
 
         OutlinedButton(
@@ -123,7 +130,7 @@ fun SettingsGgufSection() {
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (config.localGgufFileName.isBlank()) "Choose GGUF model" else "Replace GGUF model")
+            Text(if (config.localGgufFileName.isBlank()) "Import local .gguf" else "Replace local .gguf")
         }
 
         Text(
@@ -191,7 +198,7 @@ fun SettingsGgufSection() {
             value = config.localContextSize.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localContextSize = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localContextSize = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -200,7 +207,7 @@ fun SettingsGgufSection() {
             value = config.localThreads.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localThreads = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localThreads = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -209,7 +216,7 @@ fun SettingsGgufSection() {
             value = config.localMaxTokens.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localMaxTokens = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localMaxTokens = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -219,7 +226,7 @@ fun SettingsGgufSection() {
             keyboardType = KeyboardType.Decimal,
             onCommit = { raw ->
                 raw.toFloatOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localTemperature = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localTemperature = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -228,7 +235,7 @@ fun SettingsGgufSection() {
             value = config.localGpuLayers.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localGpuLayers = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localGpuLayers = v, localInferenceCustomized = true)) }
                 }
             }
         )

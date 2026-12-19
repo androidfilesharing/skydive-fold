@@ -61,7 +61,8 @@ data class AgentConfig(
     val localThreads: Int = 4,
     val localMaxTokens: Int = 384,
     val localTemperature: Float = 0.2f,
-    val localGpuLayers: Int = 0
+    val localGpuLayers: Int = 0,
+    val localInferenceCustomized: Boolean = false
 ) {
     val extraSensitivePackageSet: Set<String>
         get() = extraSensitivePackages.split(',', '\n', ';')
@@ -268,7 +269,8 @@ class AgentConfigStore(context: Context) {
             localThreads = prefs.getInt("local_threads", 4),
             localMaxTokens = prefs.getInt("local_max_tokens", 384),
             localTemperature = prefs.getFloat("local_temp", 0.2f),
-            localGpuLayers = prefs.getInt("local_gpu_layers", 0)
+            localGpuLayers = prefs.getInt("local_gpu_layers", 0),
+            localInferenceCustomized = prefs.getBoolean("local_inference_customized", false)
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -276,7 +278,7 @@ class AgentConfigStore(context: Context) {
 
     private fun save(c: AgentConfig) {
         prefs.edit()
-            .putInt("prefs_version", 8)
+            .putInt("prefs_version", 9)
             .putString("llm_provider", c.provider.name)
             .putString("gemini_key", encryptCached("gemini_key", c.geminiApiKey, prefs.getString("gemini_key", "") ?: ""))
             .putString("openai_key", encryptCached("openai_key", c.openaiApiKey, prefs.getString("openai_key", "") ?: ""))
@@ -315,6 +317,7 @@ class AgentConfigStore(context: Context) {
             .putInt("local_max_tokens", c.localMaxTokens)
             .putFloat("local_temp", c.localTemperature)
             .putInt("local_gpu_layers", c.localGpuLayers)
+            .putBoolean("local_inference_customized", c.localInferenceCustomized)
             .apply()
     }
 }
