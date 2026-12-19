@@ -764,6 +764,7 @@ class LiveTurnActionTracker {
         val atMs: Long
     )
 
+    private val lock = Any()
     private var currentTurnKey: String? = null
     private var currentTurnText: String = ""
     private val actionsInTurn = mutableListOf<RecordedAction>()
@@ -771,20 +772,24 @@ class LiveTurnActionTracker {
     fun onUserSpeech(turnKey: String?, text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val isNewTurn = turnKey.isNullOrBlank() || turnKey != currentTurnKey
-        if (isNewTurn) {
-            currentTurnKey = turnKey
-            currentTurnText = clean
-            actionsInTurn.clear()
-        } else if (!currentTurnText.endsWith(clean)) {
-            currentTurnText = (currentTurnText + " " + clean).trim().takeLast(240)
+        synchronized(lock) {
+            val isNewTurn = turnKey.isNullOrBlank() || turnKey != currentTurnKey
+            if (isNewTurn) {
+                currentTurnKey = turnKey
+                currentTurnText = clean
+                actionsInTurn.clear()
+            } else if (!currentTurnText.endsWith(clean)) {
+                currentTurnText = (currentTurnText + " " + clean).trim().takeLast(240)
+            }
         }
     }
 
     fun resetTurn() {
-        currentTurnKey = null
-        currentTurnText = ""
-        actionsInTurn.clear()
+        synchronized(lock) {
+            currentTurnKey = null
+            currentTurnText = ""
+            actionsInTurn.clear()
+        }
     }
 
     fun checkAndRecord(
@@ -794,7 +799,7 @@ class LiveTurnActionTracker {
         xNorm: Int = -1,
         yNorm: Int = -1,
         nowMs: Long = System.currentTimeMillis()
-    ): Decision {
+    ): Decision = synchronized(lock) {
         val normPkg = packageName.trim().lowercase(Locale.ROOT)
         val normKey = argKey.trim().lowercase(Locale.ROOT)
         val explicitCount = extractExplicitRepeatCount(currentTurnText)
@@ -903,7 +908,7 @@ class LiveTurnActionTracker {
                 atMs = nowMs
             )
         )
-        return Decision(allowed = true)
+        return@synchronized Decision(allowed = true)
     }
 
     private fun extractExplicitRepeatCount(raw: String): Int? {

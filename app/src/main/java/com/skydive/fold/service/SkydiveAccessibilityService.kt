@@ -1936,9 +1936,15 @@ class SkydiveAccessibilityService :
                 if (focused == null) {
                     val editableNodes = snapshot.nodes.filter { it.isEditable }
                     val tapTarget = explicitTargetNode ?: if (action.xNorm == null && action.yNorm == null) {
-                        editableNodes.firstOrNull { it.isFocused }
-                            ?: editableNodes.lastOrNull()
-                            ?: snapshot.nodes.firstOrNull { LiveTargetLockOn.isComposeOrSearchPlaceholder(it) }
+                        val alreadyFocused = editableNodes.firstOrNull { it.isFocused }
+                        if (rawExplicit != null) {
+                            // Explicit som_id was invalid/stale: avoid dumping chat messages into a top search box
+                            alreadyFocused ?: editableNodes.firstOrNull { it.boundsNorm.centerY >= 450 }
+                        } else {
+                            alreadyFocused
+                                ?: editableNodes.lastOrNull()
+                                ?: snapshot.nodes.firstOrNull { LiveTargetLockOn.isComposeOrSearchPlaceholder(it) }
+                        }
                     } else null
                     if (tapTarget != null) {
                         performTap(tapTarget.boundsPx.centerX.toFloat(), tapTarget.boundsPx.centerY.toFloat())
@@ -1949,6 +1955,7 @@ class SkydiveAccessibilityService :
                         delay(380L)
                     }
 
+                    val allowBlindEditableFallback = rawExplicit == null || explicitTargetNode != null
                     focused = withContext(Dispatchers.Main) {
                         runCatching {
                             super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -1960,13 +1967,13 @@ class SkydiveAccessibilityService :
                             }
                             ?: findTargetAppRootWindow()?.let { r ->
                                 r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-                                    ?: findEditableNode(r)
+                                    ?: if (allowBlindEditableFallback) findEditableNode(r) else null
                             }
                             ?: windows?.firstNotNullOfOrNull { w ->
                                 val r = w.root
                                 if (r != null && r.packageName?.toString() != packageName) {
                                     r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-                                        ?: findEditableNode(r)
+                                        ?: if (allowBlindEditableFallback) findEditableNode(r) else null
                                 } else null
                             }
                     }
@@ -2072,9 +2079,12 @@ class SkydiveAccessibilityService :
                 // Auto-submit fallback & real sent verification:
                 // Many apps (Shopee/WhatsApp/IG chat) ignore ACTION_IME_ENTER and need tapping `send_btn`/`Kirim`.
                 var postSubmitSnap: ScreenSnapshot? = null
+                var tappedSubmitBtn: UiNode? = null
+                var preSubmitBaselineSnap: ScreenSnapshot? = null
                 if (finalTypedOk && action.submit && !action.clearOnly) {
                     delay(260L)
                     val preSubmitCheckSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
+                    preSubmitBaselineSnap = preSubmitCheckSnap
                     val liveFocusText = withContext(Dispatchers.Main) {
                         runCatching {
                             super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.text?.toString()
@@ -2092,6 +2102,7 @@ class SkydiveAccessibilityService :
                             preSubmitCheckSnap.nodes,
                             inputBoundsRect
                         )
+                        tappedSubmitBtn = submitBtn
                         var submitted = false
                         if (submitBtn != null) {
                             Log.d("SkydiveAgent", "Auto-tapping fresh adjacent submit button '${submitBtn.displayLabel}'")
@@ -2103,7 +2114,7 @@ class SkydiveAccessibilityService :
                             submitted = shizuku.keyEvent(KeyEvent.KEYCODE_ENTER, snapshot.packageName)
                         }
                         if (submitted) {
-                            delay(300L)
+                            delay(340L)
                             postSubmitSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
                         } else {
                             postSubmitSnap = preSubmitCheckSnap
@@ -2119,8 +2130,13 @@ class SkydiveAccessibilityService :
                         action.submit -> {
                             val checkSnap = postSubmitSnap ?: captureSnapshot(includeScreenshot = false, forceFresh = true)
                             val stillUnsent = LiveTargetLockOn.isTextStillPresentInInput(checkSnap.nodes, effectiveText)
-                            if (!stillUnsent) {
-                                "TEKS_TERKIRIM: Teks sudah diisi dan terkirim (kolom input sudah kosong)."
+                            val searchSubmitted = stillUnsent && LiveTargetLockOn.isSearchSubmissionSucceeded(
+                                preSnap = preSubmitBaselineSnap ?: snapshot,
+                                postSnap = checkSnap,
+                                tappedSubmitBtn = tappedSubmitBtn
+                            )
+                            if (!stillUnsent || searchSubmitted) {
+                                "TEKS_TERKIRIM: Teks sudah diisi dan dikirim."
                             } else {
                                 val inputBoundsRect = typedResult.third.takeIf { !it.isEmpty }?.let { r ->
                                     NodeRect(r.left, r.top, r.right, r.bottom)
@@ -3137,9 +3153,20 @@ class SkydiveAccessibilityService :
                     resolvedSettingsIntent
                 }
                 DeepIntentKind.WHATSAPP_CHAT -> {
-                    val waUri = action.queryOrUri.trim()
-                    if (!waUri.startsWith("https://wa.me/", ignoreCase = true)) {
-                        return "Gagal jalankan intent: hanya tautan https://wa.me/ yang diizinkan"
+                    val parts = action.queryOrUri.trim().split("|", limit = 2)
+                    val targetRaw = parts.firstOrNull().orEmpty().trim()
+                    val bodyText = parts.getOrNull(1).orEmpty().trim()
+                    val waUri = when {
+                        targetRaw.startsWith("https://wa.me/", ignoreCase = true) -> targetRaw
+                        targetRaw.count { it.isDigit() } >= 8 && targetRaw.none { it.isLetter() } -> {
+                            val digits = targetRaw.filter { it.isDigit() }
+                            val intl = if (digits.startsWith("0")) "62${digits.drop(1)}" else digits
+                            val encodedMsg = if (bodyText.isNotBlank()) "?text=${URLEncoder.encode(bodyText, "UTF-8")}" else ""
+                            "https://wa.me/$intl$encodedMsg"
+                        }
+                        else -> {
+                            return "Buka WhatsApp dulu (`open_app(app_name=\"WhatsApp\")`) lalu cari kontak '$targetRaw' karena kontak berupa nama, bukan nomor WA."
+                        }
                     }
                     Intent(Intent.ACTION_VIEW, Uri.parse(waUri))
                 }

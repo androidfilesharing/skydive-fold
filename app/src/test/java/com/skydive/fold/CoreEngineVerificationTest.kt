@@ -14,6 +14,7 @@ import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
 import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.RawAccessibilityElement
+import com.skydive.fold.core.perception.ScreenSnapshot
 import com.skydive.fold.core.perception.UiNode
 import com.skydive.fold.core.perception.UiTreePruner
 import com.skydive.fold.core.routing.AgentOrchestrator
@@ -510,5 +511,79 @@ class CoreEngineVerificationTest {
         assertTrue(LiveTargetLockOn.isTextStillPresentInInput(nodes, "Apakah sinyalnya aman?"))
         val clearedEditBox = editBox.copy(text = "")
         assertFalse(LiveTargetLockOn.isTextStillPresentInInput(listOf(clearedEditBox, sendBtn), "Apakah sinyalnya aman?"))
+    }
+
+    @Test
+    fun searchSubmissionSuccessDiffersFromUnsentChatAndTrackerHandlesChunkedSpeech() {
+        val geom = DisplayGeometry(widthPx = 1080, heightPx = 2520, densityDpi = 420)
+        val topSearchBox = UiNode(
+            somId = 2,
+            text = "iPhone Air bekas",
+            viewId = "search_bar",
+            role = "Input",
+            isEditable = true,
+            boundsPx = NodeRect(80, 90, 820, 190),
+            boundsNorm = NodeRect(74, 36, 759, 75)
+        )
+        val cariBtn = UiNode(
+            somId = 3,
+            text = "Cari",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(850, 90, 1020, 190),
+            boundsNorm = NodeRect(787, 36, 944, 75)
+        )
+        val preSearchSnap = ScreenSnapshot(
+            packageName = "com.tokopedia.tkpd",
+            nodes = listOf(
+                topSearchBox,
+                cariBtn,
+                UiNode(10, text = "iPhone XR 128GB", role = "Card", isClickable = true, boundsPx = NodeRect(20, 300, 500, 900), boundsNorm = NodeRect(18, 119, 463, 357))
+            ),
+            geometry = geom,
+            isKeyboardOpen = true
+        )
+        val postSearchSnap = ScreenSnapshot(
+            packageName = "com.tokopedia.tkpd",
+            nodes = listOf(
+                topSearchBox,
+                cariBtn,
+                UiNode(10, text = "iPhone Air 256GB Bekas", role = "Card", isClickable = true, boundsPx = NodeRect(20, 300, 500, 900), boundsNorm = NodeRect(18, 119, 463, 357))
+            ),
+            geometry = geom,
+            isKeyboardOpen = false
+        )
+        // Search keeps query inside top search bar, yet page content & keyboard changed -> true!
+        assertTrue(LiveTargetLockOn.isSearchSubmissionSucceeded(preSearchSnap, postSearchSnap, cariBtn))
+
+        // Unsent chat message next to send_btn must NOT be misclassified as submitted
+        val chatEdit = UiNode(
+            somId = 58,
+            text = "Apakah sinyalnya aman?",
+            role = "Input",
+            isEditable = true,
+            isFocused = true,
+            boundsPx = NodeRect(120, 2260, 820, 2380),
+            boundsNorm = NodeRect(111, 896, 759, 944)
+        )
+        val sendBtn = UiNode(
+            somId = 49,
+            viewId = "send_btn",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(860, 2260, 1020, 2380),
+            boundsNorm = NodeRect(796, 896, 944, 944)
+        )
+        val chatSnap = ScreenSnapshot("com.shopee.id", listOf(chatEdit, sendBtn), geom, isKeyboardOpen = true)
+        assertFalse(LiveTargetLockOn.isSearchSubmissionSucceeded(chatSnap, chatSnap, sendBtn))
+
+        // Chunked speech sharing same turnKey aggregates multi-step intent cleanly
+        val tracker = LiveTurnActionTracker()
+        tracker.onUserSpeech("ws_1", "scroll")
+        tracker.onUserSpeech("ws_1", "3 kali")
+        repeat(3) { i ->
+            assertTrue("Expected swipe #${i + 1} allowed", tracker.checkAndRecord("swipe_screen", "com.tokopedia.tkpd", "down", nowMs = 100L + i).allowed)
+        }
+        assertFalse(tracker.checkAndRecord("swipe_screen", "com.tokopedia.tkpd", "down", nowMs = 200L).allowed)
     }
 }

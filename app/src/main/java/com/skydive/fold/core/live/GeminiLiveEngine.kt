@@ -184,6 +184,8 @@ class GeminiLiveEngine(
     @Volatile private var clearAiTranscriptOnNextDelta = false
     @Volatile private var clearUserTurnOnNextInput = true
     @Volatile private var lastUserTurnText = ""
+    @Volatile private var wsTurnId = "ws_0"
+    @Volatile private var wsTurnSeq = 0
     @Volatile private var suppressPostToolAudio = false
     @Volatile private var suppressInterruptedTurnTail = false
     @Volatile private var suppressInterruptedTurnTailUntilMs = 0L
@@ -877,12 +879,14 @@ class GeminiLiveEngine(
                     suppressInterruptedTurnTailUntilMs = 0L
                     clearAiTranscriptOnNextDelta = true
                     if (clearUserTurnOnNextInput) {
+                        wsTurnSeq += 1
+                        wsTurnId = "ws_$wsTurnSeq"
                         lastUserTurnText = delta.trim()
                         clearUserTurnOnNextInput = false
-                        turnActionTracker.onUserSpeech(null, lastUserTurnText)
                     } else {
                         lastUserTurnText = (lastUserTurnText + " " + delta.trim()).trim().takeLast(220)
                     }
+                    turnActionTracker.onUserSpeech(wsTurnId, delta.trim())
                     if (lastUserTurnText.count { it.isLetterOrDigit() } >= 2) {
                         hasAuthorizedUserTurn = true
                     }
@@ -1053,6 +1057,11 @@ class GeminiLiveEngine(
         activeTransport = LiveTransportKind.NONE
         synchronized(scratchpadLock) { sessionScratchpad.clear() }
         turnActionTracker.resetTurn()
+        latestSnapshot = null
+        lastInspectedPackage = ""
+        lastInspectedAtMs = 0L
+        lastInspectedUiSignature = ""
+        lastInspectedNodeCount = 0
         pendingConfirmDeferred?.complete(false)
         pendingConfirmDeferred = null
         connectJob?.cancel()
@@ -1506,7 +1515,7 @@ class GeminiLiveEngine(
 
                 val action = AgentAction.OpenApp(packageName = pkg, appName = appName)
                 val out = currentBridge.executeAction(action, snap)
-                delay(350L)
+                delay(700L)
                 val postSnap = currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
                 latestSnapshot = postSnap
                 formatPostActionResult("Buka '$appName'", out, snap, postSnap)
@@ -1536,7 +1545,7 @@ class GeminiLiveEngine(
                 } else query
                 val action = AgentAction.LaunchDeepIntent(kind, effectiveQuery, "Aksi cepat $query")
                 val out = currentBridge.executeAction(action, snap)
-                delay(320L)
+                delay(720L)
                 val postSnap = currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
                 latestSnapshot = postSnap
                 formatPostActionResult("Aksi cepat '$query'", out, snap, postSnap)

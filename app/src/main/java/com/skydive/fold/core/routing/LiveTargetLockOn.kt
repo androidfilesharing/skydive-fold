@@ -249,6 +249,40 @@ object LiveTargetLockOn {
     }
 
     /**
+     * Distinguishes a completed Search-bar submission (where the search results page keeps showing
+     * the query string inside the top search bar!) from an UNSENT Chat message still stuck in a compose box.
+     */
+    fun isSearchSubmissionSucceeded(
+        preSnap: ScreenSnapshot,
+        postSnap: ScreenSnapshot,
+        tappedSubmitBtn: UiNode?
+    ): Boolean {
+        val submitTokens = tappedSubmitBtn?.let {
+            tokenizeNormalized("${it.text} ${it.contentDescription} ${it.viewId} ${it.displayLabel}")
+        }.orEmpty()
+        val explicitChatSend = "kirim" in submitTokens || "send" in submitTokens
+        if (explicitChatSend) return false
+
+        val explicitSearchBtn = "cari" in submitTokens || "search" in submitTokens || "telusuri" in submitTokens
+        val activeEditables = postSnap.nodes.filter { it.isEditable }
+        val inTopSearchBar = activeEditables.any { it.boundsNorm.centerY in 1..280 } &&
+            activeEditables.none { n ->
+                val t = tokenizeNormalized("${n.text} ${n.contentDescription} ${n.viewId}")
+                "pesan" in t || "komentar" in t || "message" in t || "comment" in t
+            }
+        if (!explicitSearchBtn && !inTopSearchBar) return false
+
+        val preLabels = preSnap.nodes.filter { !it.isEditable }.take(12).map { it.displayLabel.trim() }
+        val postLabels = postSnap.nodes.filter { !it.isEditable }.take(12).map { it.displayLabel.trim() }
+        val contentChanged = preSnap.packageName != postSnap.packageName ||
+            (postLabels.isNotEmpty() && postLabels != preLabels)
+        val keyboardClosed = preSnap.isKeyboardOpen && !postSnap.isKeyboardOpen
+        val editLostFocus = preSnap.nodes.any { it.isEditable && it.isFocused } &&
+            postSnap.nodes.none { it.isEditable && it.isFocused }
+        return contentChanged || keyboardClosed || editLostFocus
+    }
+
+    /**
      * Checks whether [candidate] could plausibly correspond to [targetText] when falling back by `som_id`.
      * Allows unlabeled icons or matching/synonymous tokens, and rejects clear label mismatches
      * (e.g. "Kembali" when targeting "Kirim").
