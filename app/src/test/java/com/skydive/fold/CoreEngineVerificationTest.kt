@@ -1,7 +1,6 @@
 package com.skydive.fold
 
 import com.skydive.fold.core.config.AgentConfig
-import com.skydive.fold.core.config.CloudProvider
 import com.skydive.fold.core.fold.DisplayGeometry
 import com.skydive.fold.core.fold.FoldDisplayManager
 import com.skydive.fold.core.fold.FoldPosture
@@ -144,51 +143,19 @@ class CoreEngineVerificationTest {
     }
 
     @Test
-    fun zaiGlmEndpointSelectionAndAutoFallbackRouting() {
-        val cfg = AgentConfig(
-            cloudProvider = CloudProvider.GEMINI,
-            geminiApiKey = "AIza-demo",
-            glmApiKey = "zai-demo",
-            glmEndpointMode = com.skydive.fold.core.config.GlmEndpointMode.ZAI_CODING,
-            enableAutoFallback = true
-        )
-        assertEquals(CloudProvider.ZAI_GLM, cfg.secondaryFallbackProvider)
-        assertEquals("https://api.z.ai/api/coding/paas/v4", cfg.glmBaseUrl)
-
-        val cnCfg = cfg.copy(
-            cloudProvider = CloudProvider.ZAI_GLM,
-            glmEndpointMode = com.skydive.fold.core.config.GlmEndpointMode.BIGMODEL_CN
-        )
-        assertEquals("https://open.bigmodel.cn/api/paas/v4", cnCfg.activeBaseUrl)
-        assertEquals(CloudProvider.GEMINI, cnCfg.secondaryFallbackProvider)
-    }
-
-    @Test
-    fun configAutoHealsApiKeyMistakenlyPastedIntoCustomModelField() {
+    fun pureGeminiConfigAutoHealsApiKeyMistakenlyPastedIntoCustomModelField() {
         val broken = AgentConfig(
-            cloudProvider = CloudProvider.ZAI_GLM,
-            glmApiKey = "real-key-1234567890.abcdef",
-            customModelId = "c0ffee1234567890abcdef1234567890.XyZ12345"
+            geminiApiKey = "AIzaRealKey1234567890",
+            customGeminiModel = "AIzaMistakenlyPastedKey1234567890"
         )
         assertTrue(broken.customModelLooksLikeKey)
-        assertEquals(CloudProvider.ZAI_GLM.defaultModel, broken.activeModelId)
+        assertEquals(AgentConfig.DEFAULT_CLASSIC_MODEL, broken.activeClassicModelId)
 
-        val validCustom = broken.copy(customModelId = "glm-5.4-air")
+        val validCustom = broken.copy(customGeminiModel = "gemini-3.8-flash")
         assertFalse(validCustom.customModelLooksLikeKey)
-        assertEquals("glm-5.4-air", validCustom.activeModelId)
-    }
-
-    @Test
-    fun pureKnowledgeFastTrackDistinguishesQaFromUiCommands() {
-        assertTrue(AgentOrchestrator.isPureKnowledgeQuestion("jelaskan singkat bedanya ram lpddr5 dan lpddr5x"))
-        assertTrue(AgentOrchestrator.isPureKnowledgeQuestion("apa itu vulkan api pada android"))
-        assertTrue(AgentOrchestrator.isPureKnowledgeQuestion("terjemahkan good morning ke bahasa jepang"))
-
-        assertFalse(AgentOrchestrator.isPureKnowledgeQuestion("buka instagram lalu cari akun openai"))
-        assertFalse(AgentOrchestrator.isPureKnowledgeQuestion("mainkan lagu teratas di spotify"))
-        assertFalse(AgentOrchestrator.isPureKnowledgeQuestion("jelaskan apa yang ada di layar ini"))
-        assertFalse(AgentOrchestrator.isPureKnowledgeQuestion("buka kalkulator hitung 150000 kali 15"))
-        assertFalse(AgentOrchestrator.isPureKnowledgeQuestion("buka tokopedia cari casing samsung z fold 7 yang paling murah"))
+        assertEquals("gemini-3.8-flash", validCustom.activeClassicModelId)
+        assertTrue(validCustom.hasGeminiLiveReady)
+        assertTrue(validCustom.enableLiveWebRtc)
     }
 
     @Test
@@ -248,27 +215,19 @@ class CoreEngineVerificationTest {
     }
 
     @Test
-    fun persistentSessionMemoryAndMidTaskSteeringWorkAcrossTurns() {
+    fun midTaskSteeringWorksWithoutOldSessionContamination() {
         val memory = ThreeTierMemoryManager(db = null)
-        memory.startNewTask("Ambil foto lalu buka Instagram Story")
-        memory.recordConversationTurn("user", "Ambil foto lalu buka Instagram Story")
-        memory.recordConversationTurn("assistant", "Foto sudah masuk Story, mau tambah stiker?")
-
-        // Next follow-up turn remembers the previous conversation in the same active session!
         memory.startNewTask("Tambah stiker bintang di atas kepalaku")
-        memory.recordConversationTurn("user", "Tambah stiker bintang di atas kepalaku")
-        memory.injectMidTaskSteering("Pakai stiker bintang warna pink ya")
+        memory.injectMidTaskSteering("Pakai stiker bintang warna pink")
 
         val prompt1 = memory.buildMemoryContextPrompt("com.instagram.android")
-        assertTrue(prompt1.contains("Recent Conversation (Same Active Session)"))
-        assertTrue(prompt1.contains("Ambil foto lalu buka Instagram Story"))
         assertTrue(prompt1.contains("LIVE USER STEERING OVERRIDE"))
-        assertTrue(prompt1.contains("Pakai stiker bintang warna pink ya"))
+        assertTrue(prompt1.contains("Pakai stiker bintang warna pink"))
+        assertFalse(prompt1.contains("Previous Sessions Digest"))
 
         // Steering override is consumed cleanly on the next step
         val prompt2 = memory.buildMemoryContextPrompt("com.instagram.android")
         assertFalse(prompt2.contains("LIVE USER STEERING OVERRIDE"))
-        assertTrue(prompt2.contains("Recent Conversation (Same Active Session)"))
     }
 
     @Test

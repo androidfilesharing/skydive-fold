@@ -114,11 +114,11 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Official Android 14-16 MediaProjection Real-Time 30 FPS Vision Foreground Service -->
+        <!-- Official Android 14-16 Unified Live WebRTC Foreground Service (Microphone + optional MediaProjection) -->
         <service
-            android:name=".service.MediaProjectionVisionService"
+            android:name=".service.SkydiveLiveForegroundService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|microphone" />
 
         <!-- Optional Battery-Smart Local Wake Word ("Hai Sky") Foreground Service -->
         <service

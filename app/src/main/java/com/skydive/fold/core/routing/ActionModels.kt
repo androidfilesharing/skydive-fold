@@ -143,24 +143,22 @@ sealed interface AgentAction {
         override val label: String
     ) : AgentAction
 
+    /**
+     * Simultaneous 2-Finger Multi-Touch Pinch-to-Zoom (Finger #1 Cyan + Finger #2 Coral).
+     */
     data class PinchZoom(
         val centerXNorm: Int = 500,
         val centerYNorm: Int = 500,
         val zoomIn: Boolean = true,
         val spreadNorm: Int = 220,
         val durationMs: Long = 420L,
-        override val label: String = if (zoomIn) "Zoom in (2 kursor)" else "Zoom out (2 kursor)"
+        override val label: String = if (zoomIn) "Zoom in (2 jari)" else "Zoom out (2 jari)"
     ) : AgentAction {
-        /**
-         * Computes diagonal 2-finger start & end normalized points (0..1000), clamped safely away
-         * from Samsung Edge Panel / navigation gesture borders (40..960).
-         */
         fun computeTwoFingerEndpoints(): Pair<Pair<Pair<Int, Int>, Pair<Int, Int>>, Pair<Pair<Int, Int>, Pair<Int, Int>>> {
             val cx = centerXNorm.coerceIn(180, 820)
             val cy = centerYNorm.coerceIn(180, 820)
             val nearR = 65f
             val farR = (65 + spreadNorm.coerceIn(100, 360)).coerceAtMost(410).toFloat()
-            // 35-degree diagonal matches natural thumb + index finger pinch
             val cosA = 0.819f
             val sinA = 0.574f
             val dxNear = (nearR * cosA).toInt()
@@ -181,14 +179,18 @@ sealed interface AgentAction {
         }
     }
 
-    data class ActionBatch(
-        val steps: List<AgentAction>,
-        val allowAppChange: Boolean = false,
-        val preConfirmed: Boolean = false,
-        override val label: String = "Multi-Kursor (${steps.size} aksi)"
-    ) : AgentAction {
-        override val isSensitive: Boolean get() = !preConfirmed && steps.any { it.isSensitive }
-    }
+    /**
+     * True Simultaneous 2-Finger Multi-Touch Tap (e.g. pressing 2 visible buttons, dual-joystick/game buttons,
+     * or tapping 2 items at the exact same millisecond with Finger #1 Cyan + Finger #2 Coral!).
+     */
+    data class TwoFingerTap(
+        val x1Norm: Int,
+        val y1Norm: Int,
+        val x2Norm: Int,
+        val y2Norm: Int,
+        val durationMs: Long = 110L,
+        override val label: String = "Ketuk 2 jari bersamaan"
+    ) : AgentAction
 
     data class TypeText(
         val somId: Int?,
@@ -278,19 +280,6 @@ sealed interface AgentAction {
         override val label: String = reason
     ) : AgentAction
 
-    data class AwaitScreenChange(
-        val statusLabel: String = "Giliranmu!",
-        override val label: String = statusLabel
-    ) : AgentAction
-
-    data class DrawInk(
-        val strokes: List<com.skydive.fold.core.perception.SkyInkStroke>,
-        val canvasSomId: Int? = null,
-        val drawInAppCanvas: Boolean = false,
-        val title: String = "Menggambar ilustrasi",
-        override val label: String = title
-    ) : AgentAction
-
     data class Done(
         val answer: String,
         override val label: String = answer
@@ -311,14 +300,15 @@ enum class DeepIntentKind {
     WHATSAPP_CHAT
 }
 
+/**
+ * Clean 1-finger or 2-finger simultaneous visual cursor state for `VisualAnnotationOverlay`.
+ */
 data class VisualAnnotation(
     val boundsNorm: NodeRect? = null,
     val tapPointNorm: Pair<Int, Int>? = null,
     val swipeEndNorm: Pair<Int, Int>? = null,
     val secondaryStartNorm: Pair<Int, Int>? = null,
     val secondaryEndNorm: Pair<Int, Int>? = null,
-    val multiTargetsNorm: List<Pair<Int, Int>> = emptyList(),
-    val multiActiveIndex: Int = 0,
     val caption: String = "",
     val isGuidance: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis()
@@ -339,7 +329,7 @@ data class AgentUiState(
     val activeTier: ExecutionTier? = null,
     val lastLatencyMs: Long = 0L,
     val stepNumber: Int = 0,
-    val maxSteps: Int = 30,
+    val maxSteps: Int = 20,
     val plan: List<PlanStep> = emptyList(),
     val sessionCostUsd: Double = 0.0,
     val localActionsSaved: Int = 0,
@@ -366,7 +356,6 @@ data class LlmActionPayload(
     val duration_ms: Int? = null,
     val zoom_in: Boolean? = null,
     val spread: Int? = null,
-    val steps: List<BatchSubStepPayload>? = null,
     val text: String? = null,
     val submit: Boolean? = null,
     val append: Boolean? = null,
@@ -391,14 +380,9 @@ data class LlmActionPayload(
     val instruction: String? = null,
     val answer: String? = null,
     val sensitive: Boolean? = null,
-    val working_note: String? = null,
     val remember_fact: RememberFactPayload? = null,
     val save_skill: SaveSkillPayload? = null,
-    val learn_playbook: String? = null,
-    val plan: List<PlanStep>? = null,
-    val draw_strokes: List<List<Int>>? = null,
-    val canvas_som_id: Int? = null,
-    val draw_in_app: Boolean? = null
+    val learn_playbook: String? = null
 )
 
 @Serializable
@@ -412,21 +396,4 @@ data class SaveSkillPayload(
 data class RememberFactPayload(
     val key: String = "",
     val value: String = ""
-)
-
-@Serializable
-data class BatchSubStepPayload(
-    val action: String = "tap",
-    val som_id: Int? = null,
-    val x: Int? = null,
-    val y: Int? = null,
-    val x2: Int? = null,
-    val y2: Int? = null,
-    val text: String? = null,
-    val submit: Boolean? = null,
-    val direction: String? = null,
-    val amount: String? = null,
-    val duration_ms: Int? = null,
-    val reason: String? = null,
-    val confirmed: Boolean? = null
 )

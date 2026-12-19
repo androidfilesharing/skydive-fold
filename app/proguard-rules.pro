@@ -2,6 +2,12 @@
 -keep class com.skydive.fold.core.** { *; }
 -keep class com.skydive.fold.service.** { *; }
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keepclasseswithmembers,includedescriptorclasses class org.jni_zero.** {
+    @org.jni_zero.CalledByNative *;
+}
+-dontwarn org.jni_zero.**
 -keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
 -keepclassmembers class * {

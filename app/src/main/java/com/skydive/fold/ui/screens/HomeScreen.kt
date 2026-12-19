@@ -1,6 +1,5 @@
 package com.skydive.fold.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import com.skydive.fold.ui.theme.SkydiveIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -31,14 +29,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,9 +47,9 @@ import com.skydive.fold.ui.components.SectionLabel
 import com.skydive.fold.ui.components.SkyMood
 import com.skydive.fold.ui.components.SkyStorybookPortraitCard
 import com.skydive.fold.ui.components.StatusBadge
-import com.skydive.fold.ui.components.formatIdrEstimate
 import com.skydive.fold.ui.theme.LocalSkydiveColors
 import com.skydive.fold.ui.theme.SkydiveColors
+import com.skydive.fold.ui.theme.SkydiveIcons
 
 data class PermissionSnapshot(
     val accessibilityGranted: Boolean,
@@ -74,37 +69,34 @@ fun HomeScreen(
     onOpenAppInfo: () -> Unit,
     onGoToSettings: () -> Unit
 ) {
+    val ctx = LocalContext.current
     val config by SkydiveApp.instance.configStore.config.collectAsState()
     val uiState by SkydiveApp.instance.orchestrator.uiState.collectAsState()
     val geometry by SkydiveApp.instance.foldDisplayManager.geometry.collectAsState()
     val accessibilityConnected by SkydiveAccessibilityService.isConnected.collectAsState()
     val orbVisible by SkydiveAccessibilityService.isOverlayVisible.collectAsState()
-    val handsFreeOn by SkydiveApp.instance.voiceController.handsFreeEnabled.collectAsState()
     val liveState by SkydiveApp.instance.liveEngine.state.collectAsState()
     val shizukuStatus by SkydiveApp.instance.shizukuBridge.status.collectAsState()
     val projectionActive by SkydiveApp.instance.mediaProjectionEngine.isActive.collectAsState()
 
-    val effectivePermissions = permissions.copy(
-        accessibilityGranted = accessibilityConnected
-    )
-
-    val homeMood = SkyMood.resolve(
-        phase = uiState.phase,
-        liveStatus = liveState.status,
-        handsFreeOn = handsFreeOn
-    )
-    val activeBrainBadge = buildString {
-        append(config.effectiveAutonomousProvider.displayName)
-        if (projectionActive) append(" · 30 FPS")
+    val effectivePermissions = permissions.copy(accessibilityGranted = accessibilityConnected)
+    val homeMood = SkyMood.resolve(uiState.phase, liveState.status, false)
+    val brainBadge = buildString {
+        if (liveState.isActive && liveState.transport.badge.isNotBlank()) {
+            append("Gemini Live · ${liveState.transport.badge}")
+        } else if (config.enableLiveWebRtc) {
+            append("Gemini Live WebRTC")
+        } else {
+            append("Gemini Live WS")
+        }
+        if (projectionActive) append(" · Layar")
     }
-
-    val scroll = rememberScrollState()
 
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scroll)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = if (isExpandedScreen) 28.dp else 18.dp, vertical = 16.dp)
     ) {
         Row(
@@ -114,16 +106,14 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "Meet Sky ✨",
+                    text = "Skydive Fold",
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     text = buildString {
-                        append("Teman AI Pintar di Z Fold 7")
-                        if (config.chatGptOAuthSignedIn) append(" · ChatGPT Aktif")
-                        if (projectionActive) append(" · Mata 30 FPS")
-                        if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku Turbo")
+                        append("Pure Gemini Live · 2-Jari Multi-Touch")
+                        if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = LocalSkydiveColors.current.textSecondary
@@ -131,136 +121,56 @@ fun HomeScreen(
             }
             StatusBadge(
                 label = geometry.posture.label,
-                color = if (orbVisible) SkydiveColors.Emerald else MaterialTheme.colorScheme.primary
+                color = if (liveState.isActive) SkydiveColors.Sky else if (orbVisible) SkydiveColors.Emerald else MaterialTheme.colorScheme.primary
             )
         }
 
-        // Cute Pip-inspired Interactive 3D Fluffy Sky Storybook Hero Scene!
         SkyStorybookPortraitCard(
             mood = homeMood,
             statusTitle = when {
-                liveState.isActive && liveState.aiTranscript.isNotBlank() -> liveState.aiTranscript
-                liveState.isActive -> "Sesi Suara Live aktif — ngobrol atau sela kapan saja~"
-                uiState.statusHeadline.isNotBlank() && uiState.statusHeadline != "Siap membantu" -> uiState.statusHeadline
-                !config.chatGptOAuthSignedIn -> "Tip: Login akun ChatGPT di Setelan untuk otak ekstra pintar gratis!"
+                liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Siap" -> liveState.aiTranscript
+                liveState.isActive -> "Live aktif — bicara langsung atau ketuk Orb untuk menyela"
+                !config.hasGeminiLiveReady -> "Isi Gemini API Key di Setelan untuk mulai ngobrol Live"
                 else -> homeMood.greetingBubble
             },
-            brainLabel = activeBrainBadge
+            brainLabel = brainBadge
         )
 
-        if (isExpandedScreen) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.weight(1.05f)
-                ) {
-                    HeroControlCard(
-                        orbVisible = orbVisible,
-                        handsFreeOn = handsFreeOn,
-                        liveActive = liveState.isActive,
-                        liveReady = config.hasGeminiLiveReady,
-                        readyToLaunch = effectivePermissions.accessibilityGranted,
-                        hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
-                        mode = uiState.mode,
-                        hasCloudKey = config.hasCloudCredentials,
-                        localFastEnabled = config.enableFastPath,
-                        localNpuEnabled = config.enableLocalNpu,
-                        onModeChange = { SkydiveApp.instance.orchestrator.setMode(it) },
-                        onToggleLive = {
-                            if (!orbVisible && effectivePermissions.accessibilityGranted) onToggleOverlay()
-                            SkydiveApp.instance.liveEngine.toggleLiveSession()
-                        },
-                        onToggleOverlay = onToggleOverlay,
-                        onEnterBankingMode = { SkydiveAccessibilityService.enterBankingMode() },
-                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        onGoToSettings = onGoToSettings
-                    )
-                    TelemetryStripCard(
-                        localSaved = uiState.localActionsSaved,
-                        cloudCalls = uiState.cloudCallsMade,
-                        sessionCostUsd = uiState.sessionCostUsd
-                    )
-                    QuickExamplesCard(
-                        onRunCommand = { cmd ->
-                            if (!orbVisible && effectivePermissions.accessibilityGranted) {
-                                onToggleOverlay()
-                            }
-                            if (liveState.isActive) {
-                                SkydiveApp.instance.liveEngine.sendUserText(cmd)
-                            } else {
-                                SkydiveApp.instance.orchestrator.submitCommand(cmd)
-                            }
-                        }
-                    )
-                }
+        HeroControlCard(
+            orbVisible = orbVisible,
+            liveActive = liveState.isActive,
+            liveReady = config.hasGeminiLiveReady,
+            readyToLaunch = effectivePermissions.accessibilityGranted,
+            hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
+            mode = uiState.mode,
+            onModeChange = { SkydiveApp.instance.orchestrator.setMode(it) },
+            onToggleLive = {
+                if (!orbVisible && effectivePermissions.accessibilityGranted) onToggleOverlay()
+                SkydiveApp.instance.liveEngine.toggleLiveSession(launcherContext = ctx)
+            },
+            onToggleOverlay = onToggleOverlay,
+            onEnterBankingMode = { SkydiveAccessibilityService.enterBankingMode() },
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onGoToSettings = onGoToSettings
+        )
 
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.weight(0.95f)
-                ) {
-                    ReadinessChecklistCard(
-                        permissions = effectivePermissions,
-                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        onRequestMicPermission = onRequestMicPermission,
-                        onRequestNotifPermission = onRequestNotifPermission
-                    )
-                    OneUiGuideCard(onOpenAppInfo = onOpenAppInfo)
+        ReadinessChecklistCard(
+            permissions = effectivePermissions,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onRequestMicPermission = onRequestMicPermission,
+            onRequestNotifPermission = onRequestNotifPermission
+        )
+
+        QuickExamplesCard(
+            onRunCommand = { cmd ->
+                if (!orbVisible && effectivePermissions.accessibilityGranted) onToggleOverlay()
+                if (liveState.isActive) {
+                    SkydiveApp.instance.liveEngine.sendUserText(cmd)
+                } else {
+                    SkydiveApp.instance.orchestrator.submitCommand(cmd)
                 }
             }
-        } else {
-            HeroControlCard(
-                orbVisible = orbVisible,
-                handsFreeOn = handsFreeOn,
-                liveActive = liveState.isActive,
-                liveReady = config.hasGeminiLiveReady,
-                readyToLaunch = effectivePermissions.accessibilityGranted,
-                hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
-                mode = uiState.mode,
-                hasCloudKey = config.hasCloudCredentials,
-                localFastEnabled = config.enableFastPath,
-                localNpuEnabled = config.enableLocalNpu,
-                onModeChange = { SkydiveApp.instance.orchestrator.setMode(it) },
-                onToggleLive = {
-                    if (!orbVisible && effectivePermissions.accessibilityGranted) onToggleOverlay()
-                    SkydiveApp.instance.liveEngine.toggleLiveSession()
-                },
-                onToggleOverlay = onToggleOverlay,
-                onEnterBankingMode = { SkydiveAccessibilityService.enterBankingMode() },
-                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                onGoToSettings = onGoToSettings
-            )
-
-            TelemetryStripCard(
-                localSaved = uiState.localActionsSaved,
-                cloudCalls = uiState.cloudCallsMade,
-                sessionCostUsd = uiState.sessionCostUsd
-            )
-
-            ReadinessChecklistCard(
-                permissions = effectivePermissions,
-                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                onRequestMicPermission = onRequestMicPermission,
-                onRequestNotifPermission = onRequestNotifPermission
-            )
-
-            QuickExamplesCard(
-                onRunCommand = { cmd ->
-                    if (!orbVisible && effectivePermissions.accessibilityGranted) {
-                        onToggleOverlay()
-                    }
-                    if (liveState.isActive) {
-                        SkydiveApp.instance.liveEngine.sendUserText(cmd)
-                    } else {
-                        SkydiveApp.instance.orchestrator.submitCommand(cmd)
-                    }
-                }
-            )
-
-            OneUiGuideCard(onOpenAppInfo = onOpenAppInfo)
-        }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
     }
@@ -269,15 +179,11 @@ fun HomeScreen(
 @Composable
 private fun HeroControlCard(
     orbVisible: Boolean,
-    handsFreeOn: Boolean,
     liveActive: Boolean,
     liveReady: Boolean,
     readyToLaunch: Boolean,
     hardwareShortcutActive: Boolean,
     mode: AgentMode,
-    hasCloudKey: Boolean,
-    localFastEnabled: Boolean,
-    localNpuEnabled: Boolean,
     onModeChange: (AgentMode) -> Unit,
     onToggleLive: () -> Unit,
     onToggleOverlay: () -> Unit,
@@ -301,71 +207,34 @@ private fun HeroControlCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                 ) {
-                    Icon(
-                        imageVector = SkydiveIcons.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(SkydiveIcons.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
                 }
                 Column {
                     Text(
                         text = when {
                             liveActive -> "Skydive Live Aktif"
-                            orbVisible && handsFreeOn -> "Hands-Free Aktif"
-                            orbVisible -> "Skydive Orb Aktif"
+                            orbVisible -> "Skydive Orb Siap"
                             else -> "Siap Mengudara"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = buildString {
-                            val tiers = buildList {
-                                if (liveReady) add("Voice Shell")
-                                if (hasCloudKey) add(SkydiveApp.instance.configStore.config.value.effectiveAutonomousProvider.displayName)
-                                if (SkydiveApp.instance.shizukuBridge.status.value == ShizukuStatus.READY) add("Shizuku Turbo")
-                                if (localFastEnabled) add("Fast-Path")
-                                if (localNpuEnabled) add("NPU 4B")
-                            }
-                            append(if (tiers.isEmpty()) "Atur izin & mesin AI" else tiers.joinToString(" · "))
-                        },
+                        text = "1 ketuk Orb langsung nyalakan Live di aplikasi mana saja",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.textSecondary
                     )
                 }
             }
             StatusBadge(
-                label = when {
-                    liveActive -> "LIVE ON"
-                    orbVisible && handsFreeOn -> "MIC ON"
-                    orbVisible -> "ORB ON"
-                    else -> "IDLE"
-                },
-                color = when {
-                    liveActive -> SkydiveColors.Violet
-                    orbVisible -> SkydiveColors.Emerald
-                    else -> ext.textSecondary
-                }
+                label = if (liveActive) "LIVE ON" else if (orbVisible) "ORB ON" else "IDLE",
+                color = if (liveActive) SkydiveColors.Sky else if (orbVisible) SkydiveColors.Emerald else ext.textSecondary
             )
         }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Text(
-            text = if (liveReady) {
-                "Ketuk Orb 1× untuk masuk mode Skydive Live (suara 2-arah + layar real-time + kursor maskot hidup). Tahan Orb untuk mengetik atau ganti mode."
-            } else {
-                "Ketuk Orb 1× untuk menyalakan/mematikan dengar otomatis (tanpa ketuk ulang setiap kalimat). Tahan Orb untuk mengetik atau ganti mode."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = ext.textSecondary,
-            fontSize = 12.5.sp
-        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -377,22 +246,12 @@ private fun HeroControlCard(
                 .background(ext.surfaceElevated)
                 .padding(4.dp)
         ) {
-            ModeSegmentButton(
-                title = "Action Mode",
-                subtitle = "Eksekusi otomatis",
-                icon = SkydiveIcons.TouchApp,
-                selected = mode == AgentMode.ACTION,
-                modifier = Modifier.weight(1f),
-                onClick = { onModeChange(AgentMode.ACTION) }
-            )
-            ModeSegmentButton(
-                title = "Guidance Mode",
-                subtitle = "Panah & sorotan",
-                icon = SkydiveIcons.Visibility,
-                selected = mode == AgentMode.GUIDANCE,
-                modifier = Modifier.weight(1f),
-                onClick = { onModeChange(AgentMode.GUIDANCE) }
-            )
+            ModeSegmentButton("Action", "Kontrol langsung", SkydiveIcons.TouchApp, mode == AgentMode.ACTION, Modifier.weight(1f)) {
+                onModeChange(AgentMode.ACTION)
+            }
+            ModeSegmentButton("Guidance", "Sorotan panduan", SkydiveIcons.Visibility, mode == AgentMode.GUIDANCE, Modifier.weight(1f)) {
+                onModeChange(AgentMode.GUIDANCE)
+            }
         }
 
         if (liveReady && readyToLaunch) {
@@ -401,29 +260,24 @@ private fun HeroControlCard(
                 onClick = onToggleLive,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (liveActive) SkydiveColors.Rose else SkydiveColors.Violet,
-                    contentColor = Color.White
+                    containerColor = if (liveActive) SkydiveColors.Rose else SkydiveColors.Sky,
+                    contentColor = if (liveActive) Color.White else Color(0xFF04131A)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
             ) {
-                Icon(
-                    imageVector = if (liveActive) SkydiveIcons.Stop else SkydiveIcons.Mic,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp)
-                )
+                Icon(if (liveActive) SkydiveIcons.Stop else SkydiveIcons.Mic, contentDescription = null, modifier = Modifier.size(19.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (liveActive) "Hentikan Skydive Live" else "Mulai Skydive Live",
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                    maxLines = 1
+                    fontSize = 15.sp
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Button(
             onClick = onToggleOverlay,
@@ -434,13 +288,9 @@ private fun HeroControlCard(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(48.dp)
         ) {
-            Icon(
-                imageVector = if (orbVisible) SkydiveIcons.Stop else SkydiveIcons.PlayArrow,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
-            )
+            Icon(if (orbVisible) SkydiveIcons.Stop else SkydiveIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = when {
@@ -449,7 +299,7 @@ private fun HeroControlCard(
                     else -> "Aktifkan Aksesibilitas Dulu"
                 },
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp
+                fontSize = 14.5.sp
             )
         }
 
@@ -460,17 +310,12 @@ private fun HeroControlCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(46.dp)
             ) {
-                Icon(
-                    imageVector = SkydiveIcons.Security,
-                    contentDescription = null,
-                    tint = SkydiveColors.Amber,
-                    modifier = Modifier.size(18.dp)
-                )
+                Icon(SkydiveIcons.Security, contentDescription = null, tint = SkydiveColors.Amber, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Mode m-Banking (Jeda Aksesibilitas 1-Ketuk)",
+                    text = if (hardwareShortcutActive) "Mode m-Banking (Pintasan Fisik Siap)" else "Mode m-Banking (Jeda 1-Ketuk)",
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.5.sp,
                     maxLines = 1
@@ -478,62 +323,7 @@ private fun HeroControlCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (hardwareShortcutActive) {
-                        SkydiveColors.Emerald.copy(alpha = 0.11f)
-                    } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
-                    }
-                )
-                .clickable(onClick = onOpenAccessibilitySettings)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            Icon(
-                imageVector = SkydiveIcons.Security,
-                contentDescription = null,
-                tint = if (hardwareShortcutActive) SkydiveColors.Emerald else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (hardwareShortcutActive) {
-                        "Pintasan Fisik m-Banking Aktif (0,5 detik)"
-                    } else {
-                        "Jalur Cepat m-Banking (Tanpa Buka Pengaturan!)"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = if (hardwareShortcutActive) {
-                        "Tekan tombol pintasan (Power + Vol Naik) untuk matikan & nyalakan Skydive seketika sebelum/sesudah m-Banking."
-                    } else {
-                        "Aktifkan 'Pintasan Skydive Fold' 1× (pilih Tombol Samping + Vol Naik) agar nanti cukup 1 tekan tombol fisik untuk ON/OFF!"
-                    },
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.5.sp,
-                    color = ext.textSecondary
-                )
-            }
-            if (!hardwareShortcutActive) {
-                Text(
-                    text = "Atur",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        if (!hasCloudKey && !localNpuEnabled) {
+        if (!liveReady) {
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -541,24 +331,18 @@ private fun HeroControlCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SkydiveColors.Amber.copy(alpha = 0.11f))
+                    .background(SkydiveColors.Amber.copy(alpha = 0.12f))
                     .clickable(onClick = onGoToSettings)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "Fast-Path lokal aktif (Rp 0). Tempel API Key Gemini / GLM-5.4 untuk tugas kompleks.",
+                    text = "Tempel Gemini API Key di Setelan untuk mengaktifkan Skydive Live.",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.sp,
-                    lineHeight = 16.sp,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Atur",
-                    color = SkydiveColors.Amber,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp
-                )
+                Text("Atur", color = SkydiveColors.Amber, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
             }
         }
     }
@@ -580,109 +364,15 @@ private fun ModeSegmentButton(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) ext.border else Color.Transparent,
-                shape = RoundedCornerShape(11.dp)
-            )
+            .border(if (selected) 1.dp else 0.dp, if (selected) ext.border else Color.Transparent, RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.primary else ext.textSecondary,
-            modifier = Modifier.size(18.dp)
-        )
+        Icon(icon, contentDescription = null, tint = if (selected) MaterialTheme.colorScheme.primary else ext.textSecondary, modifier = Modifier.size(18.dp))
         Column {
-            Text(
-                text = title,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                color = ext.textSecondary
-            )
+            Text(title, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, fontSize = 11.sp, color = ext.textSecondary)
         }
-    }
-}
-
-@Composable
-private fun TelemetryStripCard(
-    localSaved: Int,
-    cloudCalls: Int,
-    sessionCostUsd: Double
-) {
-    val ext = LocalSkydiveColors.current
-    MinimalCard {
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            MetricColumn(
-                label = "LOKAL (RP 0)",
-                value = localSaved.toString(),
-                accent = SkydiveColors.Emerald,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(36.dp)
-                    .background(ext.border)
-                    .align(Alignment.CenterVertically)
-            )
-            MetricColumn(
-                label = "CLOUD AI",
-                value = cloudCalls.toString(),
-                accent = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(36.dp)
-                    .background(ext.border)
-                    .align(Alignment.CenterVertically)
-            )
-            MetricColumn(
-                label = "BIAYA SESI",
-                value = formatIdrEstimate(sessionCostUsd),
-                accent = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1.1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun MetricColumn(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-    ) {
-        Text(
-            text = value,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
-            color = accent
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            color = LocalSkydiveColors.current.textSecondary
-        )
     }
 }
 
@@ -699,50 +389,35 @@ private fun ReadinessChecklistCard(
             PermissionRow(
                 icon = SkydiveIcons.AccessibilityNew,
                 title = "Layanan Aksesibilitas",
-                subtitle = "Kontrol UI, Smart Vision otomatis, & Orb tanpa ikon notifikasi",
+                subtitle = "Kontrol 1-jari & 2-jari multi-touch + Floating Orb",
                 granted = permissions.accessibilityGranted,
                 onClick = onOpenAccessibilitySettings
             )
             PermissionRow(
                 icon = SkydiveIcons.Mic,
                 title = "Akses Mikrofon",
-                subtitle = "Mode dengar otomatis hands-free Bahasa Indonesia / Inggris",
+                subtitle = "Suara 2-arah Gemini Live langsung dari Orb di aplikasi apa saja",
                 granted = permissions.micGranted,
                 onClick = onRequestMicPermission
             )
             if (!permissions.notificationsGranted) {
                 PermissionRow(
                     icon = SkydiveIcons.Info,
-                    title = "Izin Notifikasi (Android 13–16)",
-                    subtitle = "Agar pintasan 1-ketuk Mode m-Banking & Wake Word tampil stabil",
+                    title = "Izin Notifikasi",
+                    subtitle = "Agar layanan Live & Mode m-Banking stabil di Android 16",
                     granted = false,
                     onClick = onRequestNotifPermission
                 )
             }
-            PermissionRow(
-                icon = SkydiveIcons.RemoveRedEye,
-                title = "Smart Vision Background",
-                subtitle = if (permissions.accessibilityGranted) {
-                    "Otomatis aktif di background · Tanpa ikon berbagi layar"
-                } else {
-                    "Otomatis aktif begitu Aksesibilitas dinyalakan"
-                },
-                granted = permissions.accessibilityGranted,
-                actionLabel = "Otomatis",
-                onClick = onOpenAccessibilitySettings
-            )
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickExamplesCard(
-    onRunCommand: (String) -> Unit
-) {
+private fun QuickExamplesCard(onRunCommand: (String) -> Unit) {
     val ext = LocalSkydiveColors.current
     val samples = listOf(
-        "Gambarkan paus lucu dan bintang",
         "Naikkan volume",
         "Nyalakan senter",
         "Cek penyimpanan",
@@ -765,93 +440,8 @@ private fun QuickExamplesCard(
                             .clickable { onRunCommand(sample) }
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
-                        Text(
-                            text = sample,
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Text(sample, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Tip: Tekan Volume Bawah kapan saja untuk berhenti darurat.",
-                fontSize = 11.5.sp,
-                color = ext.textSecondary
-            )
-        }
-    }
-}
-
-@Composable
-private fun OneUiGuideCard(onOpenAppInfo: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val ext = LocalSkydiveColors.current
-
-    MinimalCard {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = SkydiveIcons.Security,
-                    contentDescription = null,
-                    tint = SkydiveColors.Amber,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column {
-                    Text(
-                        text = "Panduan Samsung One UI 8 (Z Fold 7)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Jika Aksesibilitas terkunci 'Restricted setting'",
-                        fontSize = 12.sp,
-                        color = ext.textSecondary
-                    )
-                }
-            }
-            Icon(
-                imageVector = if (expanded) SkydiveIcons.ExpandLess else SkydiveIcons.ExpandMore,
-                contentDescription = null,
-                tint = ext.textSecondary
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 12.dp)
-            ) {
-                Text(
-                    text = "1. Coba aktifkan Skydive Fold di Aksesibilitas hingga muncul Restricted setting.\n" +
-                        "2. Ketuk Buka Info Aplikasi → ikon titik tiga (kanan atas) → Allow restricted settings.\n" +
-                        "3. Atur Baterai aplikasi ke Unrestricted agar tidak dimatikan sistem.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ext.textSecondary,
-                    lineHeight = 20.sp
-                )
-                OutlinedButton(
-                    onClick = onOpenAppInfo,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = SkydiveIcons.Info,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Buka Info Aplikasi Skydive Fold")
                 }
             }
         }

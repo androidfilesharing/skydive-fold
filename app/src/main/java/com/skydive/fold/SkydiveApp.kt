@@ -5,8 +5,6 @@ import android.content.ComponentCallbacks2
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.fold.FoldDisplayManager
 import com.skydive.fold.core.live.GeminiLiveEngine
-import com.skydive.fold.core.llm.ChatGptOAuthManager
-import com.skydive.fold.core.llm.ChatGptRealtimePrewarmChannel
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.memory.MemoryDatabase
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
@@ -14,21 +12,10 @@ import com.skydive.fold.core.perception.MediaProjectionVisionEngine
 import com.skydive.fold.core.routing.AgentOrchestrator
 import com.skydive.fold.core.shizuku.ShizukuBridge
 import com.skydive.fold.core.voice.VoiceController
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 
 class SkydiveApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
     lateinit var configStore: AgentConfigStore
-        private set
-    lateinit var chatGptOAuthManager: ChatGptOAuthManager
-        private set
-    lateinit var realtimePrewarmChannel: ChatGptRealtimePrewarmChannel
         private set
     lateinit var shizukuBridge: ShizukuBridge
         private set
@@ -51,22 +38,6 @@ class SkydiveApp : Application() {
         super.onCreate()
         instance = this
         configStore = AgentConfigStore(this)
-        chatGptOAuthManager = ChatGptOAuthManager(this)
-        realtimePrewarmChannel = ChatGptRealtimePrewarmChannel(chatGptOAuthManager)
-        // Keep AgentConfig synchronized with live ChatGPT OAuth session state & model choice
-        appScope.launch {
-            chatGptOAuthManager.state.collectLatest { st ->
-                val cur = configStore.config.value
-                if (cur.chatGptOAuthSignedIn != st.isSignedIn || cur.chatGptOAuthModel != st.selectedModel) {
-                    configStore.update {
-                        it.copy(
-                            chatGptOAuthSignedIn = st.isSignedIn,
-                            chatGptOAuthModel = st.selectedModel
-                        )
-                    }
-                }
-            }
-        }
         shizukuBridge = ShizukuBridge(this, configStore).apply { init() }
         mediaProjectionEngine = MediaProjectionVisionEngine(this)
         memoryDatabase = MemoryDatabase(this)

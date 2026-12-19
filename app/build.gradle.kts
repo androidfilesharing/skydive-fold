@@ -13,8 +13,8 @@ android {
         applicationId = "com.skydive.fold"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "3.0.0-fold7"
+        versionCode = 3
+        versionName = "4.0.0-webrtc"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -86,6 +86,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Native WebRTC (Opus duplex audio with HW AEC + RTP screen video track + "events" DataChannel)
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
 
     // Offline neural Keyword Spotting (Sherpa-ONNX v2.0.4: zero-AudioFocus continuous "Hey Sky"!)
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))

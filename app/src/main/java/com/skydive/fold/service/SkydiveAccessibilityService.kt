@@ -71,7 +71,6 @@ import com.skydive.fold.core.routing.AgentUiState
 import com.skydive.fold.core.routing.DeepIntentKind
 import com.skydive.fold.core.routing.DeviceExecutorBridge
 import com.skydive.fold.core.routing.LiveTargetLockOn
-import com.skydive.fold.core.routing.MultiCursorBatchGuard
 import com.skydive.fold.core.routing.SwipeDirection
 import com.skydive.fold.core.routing.SystemKeyAction
 import com.skydive.fold.ui.overlay.OverlayCaptionAndDrawerHud
@@ -182,21 +181,21 @@ class SkydiveAccessibilityService :
         refreshDisplayMetrics()
         deviceControls.registerCallbacks()
         SkydiveApp.instance.orchestrator.attachBridge(this)
-        SkydiveApp.instance.liveEngine.attachBridge(
-            executor = this,
-            onCursorAction = { action, snap ->
+        SkydiveApp.instance.liveEngine.apply {
+            attachBridge(this@SkydiveAccessibilityService)
+            onGlidingCursorAction = { action, snap ->
                 SkydiveApp.instance.orchestrator.showGlidingAnnotation(action, snap)
-            },
-            onClearCursor = {
+            }
+            onClearGlidingCursor = {
                 SkydiveApp.instance.orchestrator.clearVisualAnnotation()
-            },
-            onPhaseSync = { phase, headline, detail ->
-                SkydiveApp.instance.orchestrator.syncExternalPhase(phase, headline, detail)
-            },
-            onStopClassic = {
+            }
+            onSyncOrchestratorPhase = { phase, headline, detail ->
+                SkydiveApp.instance.orchestrator.syncLiveStatus(phase, headline, detail)
+            }
+            onStopClassicAgent = {
                 SkydiveApp.instance.orchestrator.stop("")
             }
-        )
+        }
 
         SkydiveApp.instance.mediaProjectionEngine.setOverlayExclusionBoundsProvider {
             computeLiveOverlayExclusionRectsNorm()
@@ -225,11 +224,11 @@ class SkydiveAccessibilityService :
         _isConnected.value = false
         instance = null
         SkydiveApp.instance.liveEngine.stopSession("Service unbound")
-        SkydiveApp.instance.liveEngine.attachBridge(null, { _, _ -> }, {}, { _, _, _ -> })
+        SkydiveApp.instance.liveEngine.attachBridge(null)
         SkydiveApp.instance.orchestrator.attachBridge(null)
         SkydiveApp.instance.mediaProjectionEngine.setOverlayExclusionBoundsProvider(null)
         WakeWordForegroundService.stop(applicationContext)
-        MediaProjectionVisionService.stop(applicationContext)
+        SkydiveLiveForegroundService.stop(applicationContext)
         AccessibilityShortcutHelper.requestTilesRefresh(applicationContext)
         return super.onUnbind(intent)
     }
@@ -240,12 +239,12 @@ class SkydiveAccessibilityService :
         _isConnected.value = false
         instance = null
         SkydiveApp.instance.liveEngine.stopSession("Service destroyed")
-        SkydiveApp.instance.liveEngine.attachBridge(null, { _, _ -> }, {}, { _, _, _ -> })
+        SkydiveApp.instance.liveEngine.attachBridge(null)
         SkydiveApp.instance.orchestrator.attachBridge(null)
         SkydiveApp.instance.voiceController.stopHandsFree()
         SkydiveApp.instance.voiceController.stopSpeaking()
         WakeWordForegroundService.stop(applicationContext)
-        MediaProjectionVisionService.stop(applicationContext)
+        SkydiveLiveForegroundService.stop(applicationContext)
         runCatching { screenshotExecutor.shutdownNow() }
         serviceScope.cancel()
         store.clear()
@@ -371,10 +370,6 @@ class SkydiveAccessibilityService :
                 return super.onKeyEvent(event)
             }
             lastVolumeDownTapAtMs = 0L
-            if (liveEngine.isAutonomousTaskActive()) {
-                liveEngine.cancelAutonomousTask("Tugas otonom dihentikan (2× Volume Bawah)")
-                return true
-            }
             val liveStatus = liveEngine.state.value.status
             if (liveStatus == LiveConnectionStatus.ACTING) {
                 liveEngine.stopSession("Aksi dihentikan (2× Volume Bawah)")
@@ -641,15 +636,14 @@ class SkydiveAccessibilityService :
                 }
             }
 
-            // Watcher 2: Lazily attach centered caption/drawer/sketchpad window ONLY when text, confirmation, sketchpad, or drawer is active!
+            // Watcher 2: Lazily attach compact HUD / Quick Drawer ONLY when Live, caption, confirmation, or drawer is active!
             launch {
                 combine(
                     showQuickDrawerFlow,
                     SkydiveApp.instance.liveEngine.state,
-                    SkydiveApp.instance.orchestrator.uiState,
-                    com.skydive.fold.core.perception.SkyInkController.session
-                ) { drawer, live, ui, ink ->
-                    computeNeedsCaptionWindow(drawer, live, ui, ink != null)
+                    SkydiveApp.instance.orchestrator.uiState
+                ) { drawer, live, ui ->
+                    computeNeedsCaptionWindow(drawer, live, ui)
                 }.distinctUntilChanged().collect { needsCap ->
                     if (!_isOverlayVisible.value) return@collect
                     if (needsCap) {
@@ -672,18 +666,13 @@ class SkydiveAccessibilityService :
     private fun computeNeedsCaptionWindow(
         drawerOpen: Boolean,
         live: LiveSessionState,
-        ui: AgentUiState,
-        inkActive: Boolean = false
+        ui: AgentUiState
     ): Boolean {
         return drawerOpen ||
-            inkActive ||
             live.pendingConfirmation != null ||
             ui.phase == AgentPhase.AWAITING_CONFIRMATION ||
             ui.phase == AgentPhase.SECURE_HANDOFF ||
-            live.isAutonomousTaskActive ||
-            live.status == LiveConnectionStatus.CONNECTING ||
-            (live.status == LiveConnectionStatus.ACTING && live.toolStatus.isNotBlank()) ||
-            (live.isActive && (live.aiTranscript.isNotBlank() || live.userTranscript.isNotBlank() || live.transientNotice.isNotBlank())) ||
+            live.isActive ||
             (live.status == LiveConnectionStatus.ERROR && live.errorMessage.isNotBlank()) ||
             (!live.isActive && (
                 ui.liveTranscript.isNotBlank() ||
@@ -699,8 +688,7 @@ class SkydiveAccessibilityService :
         return computeNeedsCaptionWindow(
             drawerOpen = showQuickDrawerFlow.value,
             live = SkydiveApp.instance.liveEngine.state.value,
-            ui = SkydiveApp.instance.orchestrator.uiState.value,
-            inkActive = com.skydive.fold.core.perception.SkyInkController.session.value != null
+            ui = SkydiveApp.instance.orchestrator.uiState.value
         )
     }
 
@@ -822,13 +810,12 @@ class SkydiveAccessibilityService :
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
-        // Position HUD pill & Quick Drawer near top-center below Orb whenever Quick Drawer is open OR
-        // when an autonomous/interactive visual session is active so the center of the screen is NEVER covered!
+        // Anchor sleek Live pill & Quick Drawer cleanly near top-center so the screen center stays 100% clear!
         val keepCenterUnobstructed = effectiveFocusable ||
-            SkydiveApp.instance.liveEngine.isAutonomousTaskActive() ||
+            SkydiveApp.instance.liveEngine.state.value.isActive ||
             SkydiveApp.instance.orchestrator.uiState.value.phase in setOf(AgentPhase.THINKING, AgentPhase.ACTING)
         val newGravity = if (keepCenterUnobstructed) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
-        val newY = if (keepCenterUnobstructed) (getTopSafeOrbY() + getOrbSizePx() + dpToPx(10)) else 0
+        val newY = if (keepCenterUnobstructed) (getTopSafeOrbY() + getOrbSizePx() + dpToPx(8)) else 0
         if (params.flags != newFlags || params.gravity != newGravity || params.y != newY) {
             params.flags = newFlags
             params.gravity = newGravity
@@ -914,57 +901,31 @@ class SkydiveAccessibilityService :
         val liveEngine = app.liveEngine
         val orchestrator = app.orchestrator
         val voice = app.voiceController
-        val cfg = app.configStore.config.value
 
         val liveStatus = liveEngine.state.value.status
         val isLiveActive = liveStatus != LiveConnectionStatus.DISCONNECTED && liveStatus != LiveConnectionStatus.ERROR
         val agentPhase = orchestrator.uiState.value.phase
-        val isWorking = agentPhase == AgentPhase.THINKING || agentPhase == AgentPhase.ACTING ||
-            liveStatus == LiveConnectionStatus.CONNECTING || liveStatus == LiveConnectionStatus.ACTING
+        val isWorking = agentPhase == AgentPhase.THINKING || agentPhase == AgentPhase.ACTING
 
         when {
             isLiveActive && liveEngine.isAiCurrentlySpeaking() -> {
                 // 1-Tap Instant Barge-In: silence Sky immediately & keep Live listening!
                 liveEngine.bargeInNow("Disela lewat ketukan Orb")
             }
-            isLiveActive && liveEngine.isAutonomousTaskActive() -> {
-                // 1-Tap while Autonomous Agent runs: stop the task cleanly & keep Voice Shell listening!
-                liveEngine.cancelAutonomousTask("Tugas otonom dibatalkan lewat Orb")
+            isLiveActive -> {
+                liveEngine.stopSession("Sesi Live dimatikan")
             }
-            isLiveActive -> liveEngine.stopSession("Sesi Live dimatikan")
-            isWorking -> orchestrator.stop("")
+            isWorking -> {
+                orchestrator.stop("")
+            }
             voice.handsFreeEnabled.value -> {
                 voice.stopHandsFree()
                 orchestrator.clearTransientMessage()
             }
-            cfg.hasGeminiLiveReady -> {
-                voice.stopHandsFree()
-                liveEngine.startSession(enableMic = true)
-            }
             else -> {
-                voice.startHandsFree(
-                    languageTag = cfg.speechLanguage,
-                    onPartial = { partial ->
-                        orchestrator.updateLiveTranscript(partial, isListening = true)
-                        if (cfg.enableSpeculativePrewarm && partial.length >= 4) {
-                            app.realtimePrewarmChannel.onSpeculativeSpeechActivity(partial) {
-                                captureSnapshot(
-                                    includeScreenshot = true,
-                                    forceFresh = false,
-                                    drawMarks = true,
-                                    highRes = true
-                                )
-                            }
-                        }
-                    },
-                    onFinalResult = { spoken ->
-                        orchestrator.updateLiveTranscript(spoken, isListening = false)
-                        orchestrator.submitCommand(spoken)
-                    },
-                    onFatalError = { err ->
-                        orchestrator.stop(err)
-                    }
-                )
+                // Direct 1-tap Skydive Live launch from ANY app via BAL-exempt AccessibilityService context!
+                voice.stopHandsFree()
+                liveEngine.toggleLiveSession(launcherContext = this)
             }
         }
     }
@@ -1020,7 +981,7 @@ class SkydiveAccessibilityService :
             SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
             SkydiveApp.instance.shizukuBridge.unbindQuietly()
             SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(true)
-            MediaProjectionVisionService.stop(applicationContext)
+            SkydiveLiveForegroundService.stop(applicationContext)
             SkydiveApp.instance.liveEngine.stopSession("Mode m-Banking aktif")
             SkydiveApp.instance.orchestrator.stop("Mode m-Banking aktif")
             SkydiveApp.instance.voiceController.stopHandsFree()
@@ -1788,7 +1749,6 @@ class SkydiveAccessibilityService :
         // Any UI-mutating action immediately invalidates the screenshot cache so post-action
         // verification NEVER sees a stale pre-action frame!
         if (action !is AgentAction.Wait &&
-            action !is AgentAction.AwaitScreenChange &&
             action !is AgentAction.GuideHighlight &&
             action !is AgentAction.RequestSecureHandoff &&
             action !is AgentAction.AskUser &&
@@ -1860,7 +1820,12 @@ class SkydiveAccessibilityService :
                 if (ok) "OK" else "Gagal zoom 2 jari"
             }
 
-            is AgentAction.ActionBatch -> executeActionBatch(action, snapshot)
+            is AgentAction.TwoFingerTap -> {
+                val (x1, y1) = geom.toPixels(action.x1Norm, action.y1Norm)
+                val (x2, y2) = geom.toPixels(action.x2Norm, action.y2Norm)
+                val ok = performTwoFingerTap(x1, y1, x2, y2, action.durationMs)
+                if (ok) "OK" else "Gagal ketuk 2 jari"
+            }
 
             is AgentAction.TypeText -> {
                 val explicitTargetNode = action.somId?.let { id ->
@@ -2134,69 +2099,12 @@ class SkydiveAccessibilityService :
                 }
             }
 
-            is AgentAction.DrawInk -> performInAppInkDrawing(action, snapshot)
-
             is AgentAction.GuideHighlight,
-            is AgentAction.AwaitScreenChange,
             is AgentAction.RequestSecureHandoff,
             is AgentAction.AskUser,
             is AgentAction.UnknownAction,
             is AgentAction.Done -> "OK"
         }
-    }
-
-    private suspend fun performInAppInkDrawing(
-        action: AgentAction.DrawInk,
-        snapshot: ScreenSnapshot
-    ): String {
-        val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
-        val targetNode = action.canvasSomId?.let { id ->
-            snapshot.nodes.firstOrNull { it.somId == id }
-        }
-        val targetRectF = if (targetNode != null && targetNode.boundsPx.width > 120 && targetNode.boundsPx.height > 120) {
-            val b = targetNode.boundsPx
-            val padX = b.width * 0.08f
-            val padY = b.height * 0.08f
-            android.graphics.RectF(b.left + padX, b.top + padY, b.right - padX, b.bottom - padY)
-        } else {
-            android.graphics.RectF(
-                geom.widthPx * 0.14f,
-                geom.heightPx * 0.24f,
-                geom.widthPx * 0.86f,
-                geom.heightPx * 0.74f
-            )
-        }
-
-        dodgeOrbIfNearPoint(targetRectF.centerX(), targetRectF.top)
-        var drawnCount = 0
-        for (stroke in action.strokes) {
-            val path = stroke.buildFullAndroidPath(targetRectF)
-            val dur = stroke.durationMs().coerceIn(140L, 900L)
-            val ok = withOverlayTouchPassThrough {
-                withContext(Dispatchers.Main) {
-                    val desc = GestureDescription.Builder()
-                        .addStroke(GestureDescription.StrokeDescription(path, 0L, dur))
-                        .build()
-                    val deferred = CompletableDeferred<Boolean>()
-                    val dispatched = dispatchGesture(
-                        desc,
-                        object : GestureResultCallback() {
-                            override fun onCompleted(gestureDescription: GestureDescription?) {
-                                deferred.complete(true)
-                            }
-                            override fun onCancelled(gestureDescription: GestureDescription?) {
-                                deferred.complete(false)
-                            }
-                        },
-                        null
-                    )
-                    if (!dispatched) false else (withTimeoutOrNull(dur + 1000L) { deferred.await() } ?: true)
-                }
-            }
-            if (ok) drawnCount++
-            delay(55L)
-        }
-        return if (drawnCount > 0) "Selesai menggambar $drawnCount goresan di kanvas" else "Gagal menggambar di kanvas"
     }
 
     private suspend fun executePressKey(keyName: String, activePackage: String): String {
@@ -2588,153 +2496,42 @@ class SkydiveAccessibilityService :
     }
 
     /**
-     * Executes up to 5 queued same-screen actions in a single AI turn ("1 Brain, Many Fast Hands")
-     * guarded by Zero-Blindness pre-flight sensitive check + <15ms inter-step UI tree verification
-     * and live coordinate remapping so comprehension NEVER degrades.
+     * Dispatches a true simultaneous 2-finger multi-touch tap (Finger #1 + Finger #2 in one GestureDescription).
      */
-    private suspend fun executeActionBatch(
-        action: AgentAction.ActionBatch,
-        initialSnapshot: ScreenSnapshot
-    ): String {
-        val steps = action.steps.take(MultiCursorBatchGuard.MAX_BATCH_STEPS)
-        if (steps.isEmpty()) return "Batch kosong"
+    private suspend fun performTwoFingerTap(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 110L
+    ): Boolean {
+        dodgeOrbIfNearPoint((x1 + x2) * 0.5f, (y1 + y2) * 0.5f)
+        return withOverlayTouchPassThrough {
+            withContext(Dispatchers.Main) {
+                val dur = durationMs.coerceIn(60L, 800L)
+                val p1 = Path().apply { moveTo(x1, y1) }
+                val p2 = Path().apply { moveTo(x2, y2) }
+                val gesture = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(p1, 0L, dur))
+                    .addStroke(GestureDescription.StrokeDescription(p2, 0L, dur))
+                    .build()
+                val deferred = CompletableDeferred<Boolean>()
+                val dispatched = dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            deferred.complete(true)
+                        }
 
-        val cfg = SkydiveApp.instance.configStore.config.value
-        if (!action.preConfirmed) {
-            MultiCursorBatchGuard.findFirstSensitiveStep(steps, cfg.confirmSensitiveActions)?.let { sensitive ->
-                return "SENSITIVE_CONFIRMATION_REQUIRED: Langkah batch '${sensitive.label}' bersifat sensitif. Konfirmasi dulu ke pengguna sebelum mengeksekusi."
-            }
-        }
-
-        // Map each step to its optional normalized point and index inside allPoints for synchronized visual cursors
-        val allPoints = mutableListOf<Pair<Int, Int>>()
-        val stepToVisualIdx = IntArray(steps.size) { -1 }
-        steps.forEachIndexed { i, st ->
-            val pt = MultiCursorBatchGuard.extractBatchTargetPoints(listOf(st), initialSnapshot).firstOrNull()
-            if (pt != null) {
-                stepToVisualIdx[i] = allPoints.size
-                allPoints.add(pt)
-            }
-        }
-
-        val completedLogs = mutableListOf<String>()
-        var currentSnap = initialSnapshot
-
-        for (idx in steps.indices) {
-            val rawStep = steps[idx]
-
-            // Zero-Blindness inter-step check (<15ms zero-screenshot UI tree check) before step 2..N
-            if (idx > 0) {
-                currentSnap = captureSnapshot(includeScreenshot = false, forceFresh = false)
-                val abort = MultiCursorBatchGuard.shouldAbortBetweenSteps(
-                    initialPackage = initialSnapshot.packageName,
-                    initialVisiblePackages = initialSnapshot.visibleWindowPackages,
-                    liveSnapshot = currentSnap,
-                    nextStep = rawStep,
-                    initialSnapshot = initialSnapshot,
-                    allowAppChange = action.allowAppChange
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            deferred.complete(false)
+                        }
+                    },
+                    null
                 )
-                if (abort.shouldAbort) {
-                    Log.w("SkydiveBatch", "Zero-Blindness Early Abort at step ${idx + 1}/${steps.size}: ${abort.reason}")
-                    val doneSummary = completedLogs.joinToString("; ").ifBlank { "belum ada" }
-                    val remainingSummary = steps.drop(idx).joinToString("; ") { it.label }
-                    return "ACTION_INCOMPLETE: Batch berhenti aman di langkah ${idx + 1}/${steps.size} karena layar berubah (${abort.reason}). " +
-                        "Sudah selesai: $doneSummary. BELUM SELESAI (WAJIB jalankan langkah tersisa ini sekarang pada layar baru di bawah): $remainingSummary"
-                }
-            }
-
-            // Live coordinate remapping: if an element shifted slightly after prior tap, hit its live node!
-            var livePointOverride: Pair<Int, Int>? = null
-            val effectiveStep: AgentAction = if (idx == 0) {
-                rawStep
-            } else {
-                when (rawStep) {
-                    is AgentAction.TapNode -> {
-                        val orig = initialSnapshot.nodes.firstOrNull { it.somId == rawStep.somId }
-                        val live = orig?.let { MultiCursorBatchGuard.findMatchingLiveNode(it, currentSnap) }
-                        if (live != null) {
-                            livePointOverride = live.boundsNorm.centerX to live.boundsNorm.centerY
-                            rawStep.copy(somId = live.somId)
-                        } else rawStep
-                    }
-                    is AgentAction.DoubleTapNode -> {
-                        val orig = initialSnapshot.nodes.firstOrNull { it.somId == rawStep.somId }
-                        val live = orig?.let { MultiCursorBatchGuard.findMatchingLiveNode(it, currentSnap) }
-                        if (live != null) {
-                            livePointOverride = live.boundsNorm.centerX to live.boundsNorm.centerY
-                            rawStep.copy(somId = live.somId)
-                        } else rawStep
-                    }
-                    is AgentAction.TypeText -> {
-                        val orig = rawStep.somId?.let { id -> initialSnapshot.nodes.firstOrNull { it.somId == id } }
-                        val live = orig?.let { MultiCursorBatchGuard.findMatchingLiveNode(it, currentSnap) }
-                        if (live != null) {
-                            livePointOverride = live.boundsNorm.centerX to live.boundsNorm.centerY
-                            rawStep.copy(somId = live.somId)
-                        } else if (rawStep.somId != null) {
-                            // Input field may have expanded/refocused; let TypeText target active FOCUS_INPUT cleanly
-                            rawStep.copy(somId = null)
-                        } else rawStep
-                    }
-                    else -> rawStep
-                }
-            }
-
-            // Update Living Multi-Cursor Overlay to highlight active waypoint & mark previous waypoints emerald!
-            val visIdx = stepToVisualIdx[idx]
-            if (visIdx >= 0 && allPoints.isNotEmpty()) {
-                val curAnn = SkydiveApp.instance.orchestrator.uiState.value.visualAnnotation
-                val alreadyShowingStep0 = idx == 0 &&
-                    curAnn != null &&
-                    curAnn.multiTargetsNorm == allPoints &&
-                    curAnn.multiActiveIndex == 0
-                if (!alreadyShowingStep0) {
-                    SkydiveApp.instance.orchestrator.showMultiCursorBatchStep(
-                        allPointsNorm = allPoints,
-                        activeIndex = visIdx,
-                        activePointNorm = livePointOverride ?: allPoints[visIdx],
-                        caption = effectiveStep.label
-                    )
-                    if (cfg.enableGlidingCursor) {
-                        delay(if (idx == 0) 110L else 85L)
-                    }
-                }
-            }
-
-            val stepOutcome = executeAction(effectiveStep, currentSnap)
-            val failed = stepOutcome.startsWith("Gagal", ignoreCase = true) ||
-                stepOutcome.contains("tidak ditemukan", ignoreCase = true) ||
-                stepOutcome.startsWith("TARGET_MOVED_OFFSCREEN:", ignoreCase = true) ||
-                stepOutcome.startsWith("SENSITIVE_CONFIRMATION_REQUIRED:", ignoreCase = true)
-            completedLogs.add("${idx + 1}. ${effectiveStep.label} -> $stepOutcome")
-            if (failed) {
-                Log.w("SkydiveBatch", "Stopping batch at step ${idx + 1}/${steps.size} due to step failure: $stepOutcome")
-                return "Batch berhenti di langkah ${idx + 1}/${steps.size} ($stepOutcome). Selesai: ${completedLogs.joinToString("; ")}"
-            }
-
-            val nextStep = steps.getOrNull(idx + 1)
-            if (nextStep != null) {
-                val settleMs = when {
-                    nextStep is AgentAction.TypeText -> 380L
-                    effectiveStep is AgentAction.TypeText -> if (effectiveStep.submit) 520L else 280L
-                    effectiveStep is AgentAction.Swipe || effectiveStep is AgentAction.DragNormalized -> 300L
-                    else -> 150L
-                }
-                delay(settleMs)
+                if (!dispatched) false else (withTimeoutOrNull(dur + 1000L) { deferred.await() } ?: true)
             }
         }
-
-        // Briefly mark all waypoints emerald when finishing a multi-step batch
-        if (allPoints.size >= 2) {
-            SkydiveApp.instance.orchestrator.showMultiCursorBatchStep(
-                allPointsNorm = allPoints,
-                activeIndex = allPoints.size,
-                activePointNorm = allPoints.last(),
-                caption = "Multi-Kursor selesai"
-            )
-        }
-
-        return "Batch ${completedLogs.size}/${steps.size} selesai: ${completedLogs.joinToString("; ")}"
     }
 
     /**

@@ -54,14 +54,12 @@ class SkydiveTileService : TileService() {
 
         if (app.liveEngine.state.value.isActive) {
             app.liveEngine.stopSession("Dimatikan dari Panel Cepat")
-        } else if (cfg.hasGeminiLiveReady) {
-            // Collapse Quick Settings shade FIRST so Frame #1 captures the user's app (not the QS panel!)
+        } else {
+            // Collapse Quick Settings shade FIRST so Frame #1 captures the user's app!
             SkydiveAccessibilityService.instance?.dismissNotificationShade()
             app.voiceController.stopHandsFree()
             SkydiveAccessibilityService.instance?.showOrbOverlay()
-            app.liveEngine.toggleLiveSession()
-        } else {
-            SkydiveAccessibilityService.toggleOverlay()
+            app.liveEngine.toggleLiveSession(launcherContext = SkydiveAccessibilityService.instance ?: this)
         }
         refreshTileState()
     }

@@ -677,13 +677,7 @@ class ThreeTierMemoryManager(
             relevantSkills.forEach { sk -> sb.appendLine("- [${sk.name}]: ${sk.steps}") }
         }
 
-        // Active Notetaker Working Scratchpad (Mobile-Agent-v3 pattern: prices, names, plans collected during THIS task)
-        val liveNotes = buildLiveWorkingMemoryBlock()
-        if (liveNotes.isNotBlank()) {
-            sb.appendLine(liveNotes)
-        }
-
-        // Primary Goal ALWAYS comes before passive historical references so the agent never replays old tasks!
+        // Primary Goal ALWAYS comes cleanly without injecting stale old-session summaries or working notes!
         sb.appendLine("### Current Goal (OBEY THIS GOAL EXCLUSIVELY)")
         sb.appendLine(state.goal)
 
@@ -692,22 +686,6 @@ class ThreeTierMemoryManager(
             sb.appendLine("### LIVE USER STEERING OVERRIDE (OBEY IMMEDIATELY!)")
             sb.appendLine(steering)
             pendingSteeringNote = null
-        }
-
-        // Passive same-session follow-up context (supports follow-up commands like "tambahin stiker bintang")
-        val now = System.currentTimeMillis()
-        val recentChat = synchronized(conversationTurns) {
-            conversationTurns.filter { (now - it.timestampMs) <= SESSION_TTL_MS }.takeLast(6)
-        }
-        if (recentChat.isNotEmpty()) {
-            sb.appendLine("### Recent Conversation (Same Active Session)")
-            recentChat.forEach { t -> sb.appendLine("- ${t.role}: ${t.text}") }
-        }
-
-        val digests = _sessionSummaries.value.take(2)
-        if (digests.isNotEmpty()) {
-            sb.appendLine("### Previous Sessions Digest (Passive Reference ONLY — DO NOT replay)")
-            digests.forEachIndexed { i, d -> sb.appendLine("${i + 1}. ${d.summary}") }
         }
 
         if (state.plan.isNotEmpty()) {
