@@ -56,10 +56,10 @@ class SkydiveBankingTileService : TileService() {
     private fun refreshTileState(forceBankingActive: Boolean = false) {
         val tile = qsTile ?: return
         val bankingActive = forceBankingActive || !SkydiveAccessibilityService.isConnected.value
-        tile.label = "Mode m-Banking"
+        tile.label = "Banking Safe Mode"
         tile.state = if (bankingActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (bankingActive) "Ketuk: Nyalakan Sky" else "Skydive Aktif"
+            tile.subtitle = if (bankingActive) "Tap to turn Sky on" else "Skydive is on"
         }
         tile.updateTile()
     }

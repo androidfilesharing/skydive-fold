@@ -244,15 +244,14 @@ fun OverlayCaptionAndDrawerHud(
     val activeCaptionText = remember(liveState, countdownDisplaySec, uiState) {
         when {
             liveConfirm != null ->
-                if (liveConfirm.isAutoCountdown) "${liveConfirm.title} dalam $countdownDisplaySec dtk"
-                else liveConfirm.title
+                liveConfirm.title
             uiState.phase == AgentPhase.SECURE_HANDOFF ->
-                uiState.handoffReason ?: "Selesaikan layar aman secara manual"
+                uiState.handoffReason ?: "Finish the secure screen yourself"
             liveState.status == LiveConnectionStatus.CONNECTING ->
-                liveState.toolStatus.ifBlank { "Menghubungkan..." }
+                liveState.toolStatus.ifBlank { "Connecting..." }
             liveState.status == LiveConnectionStatus.ACTING && liveState.toolStatus.isNotBlank() ->
                 liveState.toolStatus
-            liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Siap" ->
+            liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Ready" ->
                 liveState.aiTranscript
             liveState.isActive && liveState.userTranscript.isNotBlank() ->
                 liveState.userTranscript
@@ -264,7 +263,7 @@ fun OverlayCaptionAndDrawerHud(
             uiState.phase == AgentPhase.DONE || uiState.phase == AgentPhase.GUIDING || uiState.phase == AgentPhase.ERROR ->
                 uiState.detailMessage.ifBlank { uiState.statusHeadline }
             uiState.phase == AgentPhase.AWAITING_CONFIRMATION ->
-                uiState.pendingConfirmation?.description ?: "Konfirmasi aksi"
+                uiState.pendingConfirmation?.description ?: "Confirm action"
             else -> ""
         }.trim()
     }
@@ -313,7 +312,7 @@ fun OverlayCaptionAndDrawerHud(
                     modifier = Modifier
                         .size(22.dp)
                         .clip(CircleShape)
-                        .clickable { liveEngine.stopSession("Sesi Live dimatikan") }
+                        .clickable { liveEngine.stopSession("Live session stopped") }
                 ) {
                     Box(
                         modifier = Modifier
@@ -365,8 +364,8 @@ fun OverlayCaptionAndDrawerHud(
                         modifier = Modifier.weight(1f, fill = false)
                     ) {
                         val sub = when {
-                            liveConfirm != null -> if (liveConfirm.isAutoCountdown) "Konfirmasi Cepat" else "Konfirmasi Keamanan"
-                            uiState.phase == AgentPhase.SECURE_HANDOFF -> "Layar Aman"
+                            liveConfirm != null -> "Safety confirmation"
+                            uiState.phase == AgentPhase.SECURE_HANDOFF -> "Secure screen"
                             isLiveError || uiState.phase == AgentPhase.ERROR -> "Sky · Info"
                             isLiveActive && liveState.transport.badge.isNotBlank() -> "Sky · Live ${liveState.transport.badge}"
                             else -> "Sky · ${pillMood.badgeText}"
@@ -397,7 +396,7 @@ fun OverlayCaptionAndDrawerHud(
                                 .size(26.dp)
                                 .clip(CircleShape)
                                 .background(Color(0x26EF4444))
-                                .clickable { liveEngine.stopSession("Sesi Live dimatikan") }
+                                .clickable { liveEngine.stopSession("Live session stopped") }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -426,13 +425,13 @@ fun OverlayCaptionAndDrawerHud(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         MiniChip(
-                            label = if (liveConfirm.isAutoCountdown) "Sekarang" else "Lanjut",
+                            label = "Proceed",
                             tint = SkydiveColors.Emerald,
                             modifier = Modifier.weight(1f),
                             onClick = { liveEngine.resolveLiveConfirmation(true) }
                         )
                         MiniChip(
-                            label = "Batal",
+                            label = "Cancel",
                             tint = SkydiveColors.Rose,
                             modifier = Modifier.weight(1f),
                             onClick = { liveEngine.resolveLiveConfirmation(false) }
@@ -442,15 +441,15 @@ fun OverlayCaptionAndDrawerHud(
 
                 if (liveConfirm == null && uiState.phase == AgentPhase.AWAITING_CONFIRMATION) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        MiniChip("Lanjut", SkydiveColors.Emerald, Modifier.weight(1f)) { orchestrator.confirmPendingAction(true) }
-                        MiniChip("Batal", SkydiveColors.Rose, Modifier.weight(1f)) { orchestrator.confirmPendingAction(false) }
+                        MiniChip("Proceed", SkydiveColors.Emerald, Modifier.weight(1f)) { orchestrator.confirmPendingAction(true) }
+                        MiniChip("Cancel", SkydiveColors.Rose, Modifier.weight(1f)) { orchestrator.confirmPendingAction(false) }
                     }
                 }
 
                 if (uiState.phase == AgentPhase.SECURE_HANDOFF) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        MiniChip("Selesai · Lanjut", SkydiveColors.Sky, Modifier.weight(1f)) { orchestrator.resumeFromSecureHandoff() }
-                        MiniChip("Tutup", SkydiveColors.Rose) { orchestrator.stop("") }
+                        MiniChip("Done · Continue", SkydiveColors.Sky, Modifier.weight(1f)) { orchestrator.resumeFromSecureHandoff() }
+                        MiniChip("Close", SkydiveColors.Rose) { orchestrator.stop("") }
                     }
                 }
             }
@@ -492,7 +491,7 @@ fun OverlayCaptionAndDrawerHud(
                             }
                         )
                         MiniChip(
-                            label = "Tutup Orb",
+                            label = "Hide Orb",
                             tint = SkydiveColors.Rose,
                             onClick = {
                                 onDismissQuickDrawer()
@@ -508,7 +507,7 @@ fun OverlayCaptionAndDrawerHud(
                             .background(Color(0xFF1F2433))
                             .clickable { onDismissQuickDrawer() }
                     ) {
-                        Icon(SkydiveIcons.Close, contentDescription = "Tutup", tint = Color(0xFFA1A1AA), modifier = Modifier.size(15.dp))
+                        Icon(SkydiveIcons.Close, contentDescription = "Close", tint = Color(0xFFA1A1AA), modifier = Modifier.size(15.dp))
                     }
                 }
 
@@ -533,7 +532,7 @@ fun OverlayCaptionAndDrawerHud(
                     Box(modifier = Modifier.weight(1f)) {
                         if (textCommand.isEmpty()) {
                             Text(
-                                text = if (isLiveActive) "Ketik ke Live..." else "Ketik perintah...",
+                                text = if (isLiveActive) "Type to Live..." else "Type a command...",
                                 color = Color(0xFF71717A),
                                 fontSize = 13.sp
                             )
@@ -573,7 +572,7 @@ fun OverlayCaptionAndDrawerHud(
                     ) {
                         Icon(
                             SkydiveIcons.Send,
-                            contentDescription = "Kirim",
+                            contentDescription = "Send",
                             tint = if (textCommand.isNotBlank()) Color(0xFF04131A) else Color(0xFF71717A),
                             modifier = Modifier.size(15.dp)
                         )

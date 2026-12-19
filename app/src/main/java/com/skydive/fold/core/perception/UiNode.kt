@@ -87,7 +87,8 @@ data class ScreenSnapshot(
     val installedAppsHint: String = "",
     val visibleWindowPackages: List<String> = emptyList(),
     val isKeyboardOpen: Boolean = false,
-    val visualPixelHash: String = ""
+    val visualPixelHash: String = "",
+    val extraSensitiveRects: List<NodeRect> = emptyList()
 ) {
     /**
      * Tree-only structural fingerprint (invariant whether `includeScreenshot` was true or false).

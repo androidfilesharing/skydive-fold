@@ -13,5 +13,5 @@ interface ISkydiveShellService {
     boolean injectKeyEvent(int keyCode) = 5;
     boolean injectKeyCombination(int metaKeyCode, int keyCode) = 6;
     boolean injectAsciiText(String text) = 7;
-    String runAllowedCommand(in String[] args, int timeoutMs) = 8;
+    String runNamedOperation(String operation, in String[] params, int timeoutMs) = 8;
 }

@@ -62,8 +62,12 @@ object LiveSpeechPolicy {
         "tidak dikenal",
         "tidak tersedia",
         "gagal",
+        "not found",
+        "unknown",
+        "failed",
         "error",
         "izin",
+        "permission",
         "belum aktif"
     )
 
@@ -811,7 +815,7 @@ class LiveTurnActionTracker {
                 if (sameKeyCount >= maxAllowed) {
                     return Decision(
                         allowed = false,
-                        blockReason = "ACTION_ALREADY_DONE: Tombol '$normKey' sudah ditekan ${sameKeyCount}x pada perintah ini dan frame layar terbaru sudah dikirim. HENTIKAN aksi sekarang dan tunggu perintah baru pengguna."
+                        blockReason = "ACTION_ALREADY_DONE: Key '$normKey' was already pressed ${sameKeyCount}x for this command and the latest screen frame was sent. STOP now and wait for a new user command."
                     )
                 }
             }
@@ -827,7 +831,7 @@ class LiveTurnActionTracker {
                 if (sameDirCount >= maxAllowed) {
                     return Decision(
                         allowed = false,
-                        blockReason = "ACTION_ALREADY_DONE: Layar sudah digulir ${sameDirCount}x ke '$normKey' dan layar terbaru sudah dikirim. BERHENTI menggulir sekarang dan tunggu perintah pengguna."
+                        blockReason = "ACTION_ALREADY_DONE: The screen was already scrolled ${sameDirCount}x toward '$normKey' and the latest frame was sent. STOP scrolling and wait for the user."
                     )
                 }
             }
@@ -844,7 +848,7 @@ class LiveTurnActionTracker {
                     if (nearCount >= maxAllowed) {
                         return Decision(
                             allowed = false,
-                            blockReason = "ACTION_ALREADY_DONE: Titik sekitar ($xNorm,$yNorm) di layar ini sudah diketuk. DILARANG mengulang ketukan yang sama — tunggu perintah pengguna."
+                            blockReason = "ACTION_ALREADY_DONE: A point near ($xNorm,$yNorm) on this screen was already tapped. Do not repeat the same tap — wait for the user."
                         )
                     }
                 }
@@ -873,7 +877,7 @@ class LiveTurnActionTracker {
                 ) {
                     return Decision(
                         allowed = false,
-                        blockReason = "ACTION_ALREADY_DONE: Elemen tersebut sudah diketuk pada perintah ini. Tunggu perintah pengguna berikutnya."
+                        blockReason = "ACTION_ALREADY_DONE: That element was already tapped for this command. Wait for the next user command."
                     )
                 }
             }
@@ -883,7 +887,7 @@ class LiveTurnActionTracker {
                 if (sameCount >= 1) {
                     return Decision(
                         allowed = false,
-                        blockReason = "ACTION_ALREADY_DONE: '$normKey' sudah dijalankan pada perintah ini."
+                        blockReason = "ACTION_ALREADY_DONE: '$normKey' already ran for this command."
                     )
                 }
             }
@@ -895,7 +899,7 @@ class LiveTurnActionTracker {
                 if (sameCount >= maxAllowed) {
                     return Decision(
                         allowed = false,
-                        blockReason = "ACTION_ALREADY_DONE: Kontrol '$normKey' sudah dijalankan pada perintah ini."
+                        blockReason = "ACTION_ALREADY_DONE: Control '$normKey' already ran for this command."
                     )
                 }
             }

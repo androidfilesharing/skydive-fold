@@ -44,9 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.MediaProjectionPermissionActivity
 import com.skydive.fold.SkydiveApp
-import com.skydive.fold.core.config.AgentConfig
 import com.skydive.fold.core.config.ThemePreference
-import com.skydive.fold.core.llm.GeminiClient
+import com.skydive.fold.core.llm.LlmClientFactory
+import com.skydive.fold.core.llm.LlmProviderKind
 import com.skydive.fold.core.shizuku.ShizukuStatus
 import com.skydive.fold.service.SkydiveLiveForegroundService
 import com.skydive.fold.service.WakeWordForegroundService
@@ -58,9 +58,6 @@ import com.skydive.fold.ui.theme.SkydiveIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Skydive Fold 4.0 — Ultra-Clean Single-Engine Settings Screen (Google Gemini Live + Layer 0 Local).
- */
 @Composable
 fun SettingsScreen(isExpandedScreen: Boolean) {
     val store = SkydiveApp.instance.configStore
@@ -86,61 +83,139 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
     ) {
         Column {
             Text(
-                text = "Setelan Skydive",
+                text = "Skydive Settings",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "Mesin tunggal Google Gemini Live (WebRTC + WebSocket fallback)",
+                text = "Choose a provider, model, and API key. Gemini Live voice stays available when Gemini is selected.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ext.textSecondary
             )
         }
 
-        // 1. GOOGLE GEMINI LIVE (SINGLE ENGINE)
-        SectionLabel("Google Gemini Live (Single Engine)")
+        SectionLabel("AI provider")
         MinimalCard {
-            var draftKey by remember(config.geminiApiKey) { mutableStateOf(config.geminiApiKey) }
-            LaunchedEffect(draftKey) {
-                if (draftKey == config.geminiApiKey) return@LaunchedEffect
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ext.surfaceElevated)
+                    .padding(4.dp)
+            ) {
+                LlmProviderKind.entries.forEach { kind ->
+                    BoxChip(
+                        label = kind.label,
+                        selected = config.provider == kind,
+                        modifier = Modifier.weight(1f),
+                        onClick = { store.update { it.copy(provider = kind) } }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            val currentKey = when (config.provider) {
+                LlmProviderKind.GEMINI -> config.geminiApiKey
+                LlmProviderKind.OPENAI_COMPATIBLE -> config.openaiApiKey
+                LlmProviderKind.ANTHROPIC -> config.anthropicApiKey
+            }
+            var draftKey by remember(config.provider, currentKey) { mutableStateOf(currentKey) }
+            LaunchedEffect(draftKey, config.provider) {
+                if (draftKey == currentKey) return@LaunchedEffect
                 delay(280L)
-                store.update { it.copy(geminiApiKey = draftKey.trim()) }
+                store.update {
+                    when (config.provider) {
+                        LlmProviderKind.GEMINI -> it.copy(geminiApiKey = draftKey.trim())
+                        LlmProviderKind.OPENAI_COMPATIBLE -> it.copy(openaiApiKey = draftKey.trim())
+                        LlmProviderKind.ANTHROPIC -> it.copy(anthropicApiKey = draftKey.trim())
+                    }
+                }
             }
 
             OutlinedTextField(
                 value = draftKey,
                 onValueChange = { draftKey = it },
-                label = { Text("Google Gemini API Key") },
+                label = { Text("${config.provider.label} API key") },
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showKey = !showKey }) {
                         Icon(
                             imageVector = if (showKey) SkydiveIcons.VisibilityOff else SkydiveIcons.Visibility,
-                            contentDescription = "Tampilkan API Key"
+                            contentDescription = "Show API key"
                         )
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (config.provider != LlmProviderKind.GEMINI) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val currentBase = if (config.provider == LlmProviderKind.OPENAI_COMPATIBLE) config.openaiBaseUrl else config.anthropicBaseUrl
+                var draftBase by remember(config.provider, currentBase) { mutableStateOf(currentBase) }
+                LaunchedEffect(draftBase, config.provider) {
+                    if (draftBase == currentBase) return@LaunchedEffect
+                    delay(280L)
+                    store.update {
+                        if (config.provider == LlmProviderKind.OPENAI_COMPATIBLE) it.copy(openaiBaseUrl = draftBase.trim())
+                        else it.copy(anthropicBaseUrl = draftBase.trim())
+                    }
+                }
+                OutlinedTextField(
+                    value = draftBase,
+                    onValueChange = { draftBase = it },
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            val currentModel = when (config.provider) {
+                LlmProviderKind.GEMINI -> config.customGeminiModel
+                LlmProviderKind.OPENAI_COMPATIBLE -> config.openaiModel
+                LlmProviderKind.ANTHROPIC -> config.anthropicModel
+            }
+            var draftModel by remember(config.provider, currentModel) { mutableStateOf(currentModel) }
+            LaunchedEffect(draftModel, config.provider) {
+                if (draftModel == currentModel) return@LaunchedEffect
+                delay(280L)
+                store.update {
+                    when (config.provider) {
+                        LlmProviderKind.GEMINI -> it.copy(customGeminiModel = draftModel.trim())
+                        LlmProviderKind.OPENAI_COMPATIBLE -> it.copy(openaiModel = draftModel.trim())
+                        LlmProviderKind.ANTHROPIC -> it.copy(anthropicModel = draftModel.trim())
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = draftModel,
+                onValueChange = { draftModel = it },
+                label = { Text("Model ID") },
+                placeholder = { Text(config.provider.defaultModel) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = {
-                    val key = draftKey.trim().ifBlank { config.geminiApiKey.trim() }
+                    val key = draftKey.trim().ifBlank { config.activeApiKey }
                     if (key.isBlank()) {
                         testOk = false
-                        testMsg = "Gemini API Key masih kosong."
+                        testMsg = "API key is empty."
                         return@OutlinedButton
                     }
                     testOk = null
-                    testMsg = "Menguji koneksi Google Gemini..."
+                    testMsg = "Testing ${config.provider.label}..."
                     scope.launch {
-                        val (ok, msg) = GeminiClient(
-                            baseUrl = AgentConfig.GEMINI_BASE_URL,
-                            apiKey = key,
-                            modelId = config.activeClassicModelId
-                        ).testConnection()
+                        val snapshot = store.config.value.copy(
+                            geminiApiKey = if (config.provider == LlmProviderKind.GEMINI) key else store.config.value.geminiApiKey,
+                            openaiApiKey = if (config.provider == LlmProviderKind.OPENAI_COMPATIBLE) key else store.config.value.openaiApiKey,
+                            anthropicApiKey = if (config.provider == LlmProviderKind.ANTHROPIC) key else store.config.value.anthropicApiKey
+                        )
+                        val (ok, msg) = LlmClientFactory.testConnection(snapshot)
                         testOk = ok
                         testMsg = msg
                     }
@@ -148,7 +223,7 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Tes Koneksi Gemini")
+                Text("Test connection")
             }
 
             testMsg?.let { msg ->
@@ -164,43 +239,51 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            SettingToggleRow(
-                title = "Mode WebRTC Native (1 Koneksi Tunggal)",
-                subtitle = "Streaming suara Opus AEC + video layar langsung lewat WebRTC (otomatis fallback ke WebSocket jika API key Free Tier belum mendukung)",
-                checked = config.enableLiveWebRtc,
-                onCheckedChange = { v -> store.update { it.copy(enableLiveWebRtc = v) } }
-            )
+            if (config.provider == LlmProviderKind.GEMINI) {
+                Spacer(modifier = Modifier.height(14.dp))
+                SettingToggleRow(
+                    title = "Native WebRTC Live mode",
+                    subtitle = "Streams Opus audio with echo cancellation and live screen video. Falls back to WebSocket if the key cannot use WebRTC.",
+                    checked = config.enableLiveWebRtc,
+                    onCheckedChange = { v -> store.update { it.copy(enableLiveWebRtc = v) } }
+                )
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("Suara Asisten Sky", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(ext.surfaceElevated)
-                    .padding(4.dp)
-            ) {
-                listOf("Aoede", "Puck", "Kore", "Fenrir").forEach { voice ->
-                    BoxChip(
-                        label = voice,
-                        selected = config.geminiLiveVoice == voice,
-                        modifier = Modifier.weight(1f),
-                        onClick = { store.update { it.copy(geminiLiveVoice = voice) } }
-                    )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("Sky voice", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.surfaceElevated)
+                        .padding(4.dp)
+                ) {
+                    listOf("Aoede", "Puck", "Kore", "Fenrir").forEach { voice ->
+                        BoxChip(
+                            label = voice,
+                            selected = config.geminiLiveVoice == voice,
+                            modifier = Modifier.weight(1f),
+                            onClick = { store.update { it.copy(geminiLiveVoice = voice) } }
+                        )
+                    }
                 }
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Typed commands use this provider. Real-time Live voice currently requires Gemini.",
+                    fontSize = 12.sp,
+                    color = ext.textSecondary
+                )
             }
         }
 
-        // 2. PENGLIHATAN, KURSOR 2-JARI & PRIVASI
-        SectionLabel("Penglihatan, Kursor 2-Jari & Privasi")
+        SectionLabel("Vision, cursor, and privacy")
         MinimalCard {
             SettingToggleRow(
-                title = "Mata Real-Time Layar (MediaProjection)",
-                subtitle = if (projectionActive) "Aktif · Streaming visual real-time tanpa jeda"
-                else "Minta izin 1× saat Live untuk melihat layar & game secara real-time",
+                title = "Real-time screen vision (MediaProjection)",
+                subtitle = if (projectionActive) "On · Live visual stream is active"
+                else "Ask once during Live so Sky can see the screen and games in real time",
                 checked = config.enableMediaProjectionVision,
                 onCheckedChange = { v ->
                     store.update { it.copy(enableMediaProjectionVision = v) }
@@ -230,57 +313,84 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (projectionActive) "Matikan Mata Real-Time" else "Aktifkan Mata Real-Time Sekarang", fontSize = 12.5.sp)
+                    Text(if (projectionActive) "Stop real-time vision" else "Start real-time vision now", fontSize = 12.5.sp)
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Foto Jendela Murni Android 14+",
-                subtitle = "Gunakan takeScreenshotOfWindow agar Orb tidak ikut terfoto saat MediaProjection mati",
+                title = "Window-only screenshots on Android 14+",
+                subtitle = "Use takeScreenshotOfWindow so the Orb is not captured when MediaProjection is off",
                 checked = config.enableWindowOnlyScreenshot,
                 onCheckedChange = { v -> store.update { it.copy(enableWindowOnlyScreenshot = v) } }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Kursor 3D Halus & Multi-Touch 2 Jari",
-                subtitle = "Animasi kursor meluncur (1 jari + zoom/ketuk 2 jari bersamaan)",
+                title = "Smooth 3D cursor and 2-finger multi-touch",
+                subtitle = "Animated gliding cursor for one-finger and simultaneous two-finger gestures",
                 checked = config.enableGlidingCursor,
                 onCheckedChange = { v -> store.update { it.copy(enableGlidingCursor = v) } }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Auto-Kecilkan Volume Video Saat Live",
-                subtitle = "Turunkan volume media sementara tanpa mem-pause video agar mic tetap jernih",
+                title = "Duck media volume during Live",
+                subtitle = "Temporarily lower media volume without pausing playback so the mic stays clear",
                 checked = config.autoDuckMediaDuringLive,
                 onCheckedChange = { v -> store.update { it.copy(autoDuckMediaDuringLive = v) } }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Privacy Shield & Konfirmasi Sensitif",
-                subtitle = "Sensor OTP/password otomatis & minta konfirmasi sebelum bayar/transfer/hapus",
+                title = "Confirm sensitive actions",
+                subtitle = "Require an explicit tap before send, post, pay, transfer, buy, or delete",
                 checked = config.confirmSensitiveActions,
-                onCheckedChange = { v -> store.update { it.copy(confirmSensitiveActions = v, enablePrivacyRedaction = v) } }
+                onCheckedChange = { v -> store.update { it.copy(confirmSensitiveActions = v) } }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingToggleRow(
+                title = "Privacy Shield redaction",
+                subtitle = "Mask passwords, OTP/2FA codes, CVV/card numbers, and API keys on every outbound frame",
+                checked = config.enablePrivacyRedaction,
+                onCheckedChange = { v -> store.update { it.copy(enablePrivacyRedaction = v) } }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            var draftSensitive by remember(config.extraSensitivePackages) { mutableStateOf(config.extraSensitivePackages) }
+            LaunchedEffect(draftSensitive) {
+                if (draftSensitive == config.extraSensitivePackages) return@LaunchedEffect
+                delay(280L)
+                store.update { it.copy(extraSensitivePackages = draftSensitive) }
+            }
+            OutlinedTextField(
+                value = draftSensitive,
+                onValueChange = { draftSensitive = it },
+                label = { Text("Extra sensitive app packages") },
+                placeholder = { Text("com.example.bank, com.example.wallet") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Built-in coverage includes major US banks, brokerages, payment apps, and password managers. Add more package names here.",
+                fontSize = 12.sp,
+                color = ext.textSecondary
             )
         }
 
-        // 3. LAYER 0, SHIZUKU & WAKE WORD (OPSIONAL)
-        SectionLabel("Utilitas Lokal & Akselerator (Opsional)")
+        SectionLabel("Local utilities and optional accelerator")
         MinimalCard {
             SettingToggleRow(
-                title = "Layer 0: Fast-Path Lokal (Rp 0)",
-                subtitle = "Volume, senter, alarm, timer, kalkulator & buka app instan (<0,2 dtk)",
+                title = "Layer 0 local fast path",
+                subtitle = "Instant volume, flashlight, alarm, timer, calculator, and app launch",
                 checked = config.enableFastPath,
                 onCheckedChange = { v -> store.update { it.copy(enableFastPath = v) } }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Mode Turbo Shizuku (${shizukuStatus.label})",
-                subtitle = "Akselerator sistem opsional tanpa root (otomatis fallback ke Aksesibilitas jika mati)",
+                title = "Optional Shizuku turbo (${shizukuStatus.label})",
+                subtitle = "Off by default. Falls back to Accessibility when Shizuku is missing or stopped.",
                 checked = config.enableShizukuBackend,
                 onCheckedChange = { v ->
                     store.update { it.copy(enableShizukuBackend = v) }
@@ -300,14 +410,14 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Periksa / Hubungkan Shizuku", fontSize = 12.5.sp)
+                    Text("Check / connect Shizuku", fontSize = 12.5.sp)
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Wake Word Offline \"Halo Sky\"",
-                subtitle = "Ucapkan \"Halo Sky\" / \"Hey Sky\" kapan saja — tanpa mengganggu pemutar video",
+                title = "Offline wake word \"Hey Sky\"",
+                subtitle = "Say \"Hey Sky\" at any time without interrupting video playback",
                 checked = config.enableWakeWord,
                 onCheckedChange = { enabled ->
                     store.update { it.copy(enableWakeWord = enabled) }
@@ -318,8 +428,8 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             if (config.enableWakeWord) {
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
-                    title = "Minta Perekaman Layar Saat \"Halo Sky\"",
-                    subtitle = "Performa maksimal <2 ms 800px lewat MediaProjection (matikan untuk 100% tanpa sentuh)",
+                    title = "Request screen capture on wake word",
+                    subtitle = "Uses MediaProjection for faster vision. Turn off for a fully hands-free start.",
                     checked = config.requireProjectionOnWakeWord,
                     onCheckedChange = { enabled ->
                         store.update { it.copy(requireProjectionOnWakeWord = enabled) }
@@ -338,12 +448,11 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Jadikan Asisten Digital Default (0% Baterai)", fontSize = 12.5.sp)
+                Text("Set as default digital assistant", fontSize = 12.5.sp)
             }
         }
 
-        // 4. TAMPILAN
-        SectionLabel("Tampilan")
+        SectionLabel("Appearance")
         MinimalCard {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

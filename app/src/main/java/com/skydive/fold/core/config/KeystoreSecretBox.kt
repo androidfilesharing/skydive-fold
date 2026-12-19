@@ -39,8 +39,8 @@ object KeystoreSecretBox {
             System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
             PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
         }.getOrElse { err ->
-            Log.w("SkydiveCrypto", "Keystore encrypt fallback: ${err.message}")
-            plaintext
+            Log.w("SkydiveCrypto", "Keystore encrypt failed closed: ${err.message}")
+            SecretStoragePolicy.ENCRYPTION_FAILED
         }
     }
 
@@ -52,7 +52,10 @@ object KeystoreSecretBox {
      */
     fun decryptOrNull(stored: String): String? {
         if (stored.isBlank()) return ""
-        if (!stored.startsWith(PREFIX)) return stored
+        if (!stored.startsWith(PREFIX)) {
+            // Legacy plaintext may be read once so it can be migrated, but new writes never store plaintext.
+            return stored
+        }
         return runCatching {
             val payload = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             if (payload.size <= IV_LENGTH_BYTES) return@runCatching ""

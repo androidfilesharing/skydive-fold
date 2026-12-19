@@ -38,9 +38,21 @@ object OrbPositionPlanner {
     ): List<OrbSlot> {
         val safeW = screenW.coerceAtLeast(orbSizePx + edgeMarginPx * 2)
         val safeH = screenH.coerceAtLeast(orbSizePx + topSafeY + 64)
-        // On Z Fold 7 Main 8.0" Unfolded (width >= 1500px), offset default slot slightly right of the
-        // center Split-Screen hinge divider handle so the Orb never covers Samsung's multi-window handle!
-        val hingeOffset = if (safeW >= 1500) (orbSizePx * 0.85f).toInt() else 0
+        return candidateSlots(screenW, screenH, orbSizePx, topSafeY, edgeMarginPx, hingeCenterXPx = null)
+    }
+
+    fun candidateSlots(
+        screenW: Int,
+        screenH: Int,
+        orbSizePx: Int,
+        topSafeY: Int,
+        edgeMarginPx: Int,
+        hingeCenterXPx: Int?
+    ): List<OrbSlot> {
+        val safeW = screenW.coerceAtLeast(orbSizePx + edgeMarginPx * 2)
+        val safeH = screenH.coerceAtLeast(orbSizePx + topSafeY + 64)
+        // Offset only when a real hinge is reported, so standard phones stay truly centered.
+        val hingeOffset = if (hingeCenterXPx != null) (orbSizePx * 0.85f).toInt() else 0
         val centerX = (((safeW - orbSizePx) / 2) + hingeOffset)
             .coerceIn(edgeMarginPx, safeW - orbSizePx - edgeMarginPx)
         val rightX = (safeW - orbSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
@@ -161,8 +173,7 @@ object OrbPositionPlanner {
         orbSizePx: Int,
         topSafeY: Int
     ): Boolean {
-        val hingeOffset = if (screenW >= 1500) (orbSizePx * 0.85f).toInt() else 0
-        val centerX = ((screenW - orbSizePx) / 2) + hingeOffset
+        val centerX = (screenW - orbSizePx) / 2
         return abs(x - centerX) <= (orbSizePx * 0.75f).toInt() &&
             abs(y - topSafeY) <= (orbSizePx * 0.85f).toInt()
     }

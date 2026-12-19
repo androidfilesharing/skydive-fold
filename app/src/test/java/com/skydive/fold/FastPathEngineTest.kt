@@ -206,19 +206,19 @@ class FastPathEngineTest {
         val calc1 = FastPathEngine.tryMatch("hitung 150000 kali 15", emptyList(), AgentMode.ACTION)
         assertNotNull(calc1)
         assertEquals(DeviceControlKind.QUICK_CALCULATE, (calc1!!.action as AgentAction.DeviceControl).kind)
-        assertTrue((calc1.action as AgentAction.DeviceControl).valueStr!!.contains("2.250.000"))
+        assertTrue((calc1.action as AgentAction.DeviceControl).valueStr!!.contains("2,250,000"))
 
         val calc2 = FastPathEngine.tryMatch("berapa 250 ribu dibagi 4", emptyList(), AgentMode.ACTION)
         assertNotNull(calc2)
-        assertTrue((calc2!!.action as AgentAction.DeviceControl).valueStr!!.contains("62.500"))
+        assertTrue((calc2!!.action as AgentAction.DeviceControl).valueStr!!.contains("62,500"))
 
         val pct = FastPathEngine.tryMatch("18 persen dari 450000", emptyList(), AgentMode.ACTION)
         assertNotNull(pct)
-        assertTrue((pct!!.action as AgentAction.DeviceControl).valueStr!!.contains("81.000"))
+        assertTrue((pct!!.action as AgentAction.DeviceControl).valueStr!!.contains("81,000"))
 
         val km = FastPathEngine.tryMatch("konversi 5 kilometer ke meter", emptyList(), AgentMode.ACTION)
         assertNotNull(km)
-        assertTrue((km!!.action as AgentAction.DeviceControl).valueStr!!.contains("5.000 m"))
+        assertTrue((km!!.action as AgentAction.DeviceControl).valueStr!!.contains("5,000 m"))
 
         val temp = FastPathEngine.tryMatch("212 fahrenheit ke celcius", emptyList(), AgentMode.ACTION)
         assertNotNull(temp)
@@ -226,7 +226,7 @@ class FastPathEngineTest {
 
         val data = FastPathEngine.tryMatch("2 gb ke mb", emptyList(), AgentMode.ACTION)
         assertNotNull(data)
-        assertTrue((data!!.action as AgentAction.DeviceControl).valueStr!!.contains("2.048 MB"))
+        assertTrue((data!!.action as AgentAction.DeviceControl).valueStr!!.contains("2,048 MB"))
 
         // Storage, Network, Clipboard, Camera, Calendar, Power, Rotation, Alarms List
         assertEquals(

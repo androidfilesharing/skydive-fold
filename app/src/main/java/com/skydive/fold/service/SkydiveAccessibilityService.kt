@@ -65,6 +65,7 @@ import com.skydive.fold.core.perception.RawAccessibilityElement
 import com.skydive.fold.core.perception.ScreenSnapshot
 import com.skydive.fold.core.perception.SetOfMarkRenderer
 import com.skydive.fold.core.perception.UiNode
+import com.skydive.fold.core.perception.LatestUiSnapshotStore
 import com.skydive.fold.core.perception.UiTreePruner
 import com.skydive.fold.core.routing.AgentAction
 import com.skydive.fold.core.routing.AgentPhase
@@ -312,18 +313,22 @@ class SkydiveAccessibilityService :
                 pkg.contains("credentialmanager", ignoreCase = true)
 
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isTransientSystemUi) {
-                if (BankingAppDetector.isBankingOrWalletApp(pkg)) {
+                if (BankingAppDetector.isBankingOrWalletApp(
+                        pkg,
+                        SkydiveApp.instance.configStore.config.value.extraSensitivePackageSet
+                    )
+                ) {
                     SkydiveApp.instance.shizukuBridge.isBankingPrivacyActive = true
                     SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(true)
                     // Respect banking privacy & anti-overlay security: pause Live/mic/WakeWord & hide Orb automatically!
                     if (SkydiveApp.instance.liveEngine.state.value.isActive) {
-                        SkydiveApp.instance.liveEngine.stopSession("Mode privasi m-Banking")
+                        SkydiveApp.instance.liveEngine.stopSession("Banking privacy mode")
                     }
                     SkydiveApp.instance.voiceController.stopHandsFree()
                     WakeWordForegroundService.stop(applicationContext)
                     val phase = SkydiveApp.instance.orchestrator.uiState.value.phase
                     if (phase == AgentPhase.THINKING || phase == AgentPhase.ACTING) {
-                        SkydiveApp.instance.orchestrator.stop("Dijeda saat aplikasi perbankan aktif")
+                        SkydiveApp.instance.orchestrator.stop("Paused while a sensitive app is active")
                     }
                     if (orbView != null && !orbHiddenForBankingApp) {
                         orbHiddenForBankingApp = true
@@ -358,31 +363,22 @@ class SkydiveAccessibilityService :
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.repeatCount == 0) {
             val liveEngine = SkydiveApp.instance.liveEngine
-            // 1-click Volume Down cancels an active 3s confirmation pill immediately
-            if (liveEngine.hasPendingConfirmation()) {
-                liveEngine.resolveLiveConfirmation(false)
-                return true
-            }
-            // For running tasks, require 2x quick Volume Down (<=550ms) so 1-click lowers speaker volume normally!
-            val now = System.currentTimeMillis()
-            val isDoubleVolumeDown = (now - lastVolumeDownTapAtMs) in 40L..550L
-            lastVolumeDownTapAtMs = now
-            if (!isDoubleVolumeDown) {
-                return super.onKeyEvent(event)
-            }
-            lastVolumeDownTapAtMs = 0L
-            val liveStatus = liveEngine.state.value.status
-            if (liveStatus == LiveConnectionStatus.ACTING) {
-                liveEngine.stopSession("Aksi dihentikan (2× Volume Bawah)")
-                return true
-            }
+            val liveActive = liveEngine.state.value.isActive || liveEngine.hasPendingConfirmation()
             val phase = SkydiveApp.instance.orchestrator.uiState.value.phase
-            if (!SkydiveApp.instance.liveEngine.state.value.isActive &&
-                (phase == AgentPhase.THINKING ||
-                    phase == AgentPhase.ACTING ||
-                    phase == AgentPhase.AWAITING_CONFIRMATION)
-            ) {
-                SkydiveApp.instance.orchestrator.stop("Dihentikan (2× Volume Bawah)")
+            val taskActive = phase == AgentPhase.THINKING ||
+                phase == AgentPhase.ACTING ||
+                phase == AgentPhase.AWAITING_CONFIRMATION ||
+                phase == AgentPhase.LISTENING ||
+                phase == AgentPhase.GUIDING ||
+                phase == AgentPhase.SECURE_HANDOFF
+            if (liveActive || taskActive) {
+                if (liveEngine.hasPendingConfirmation()) {
+                    liveEngine.resolveLiveConfirmation(false)
+                }
+                if (liveEngine.state.value.isActive) {
+                    liveEngine.stopSession("Stopped by Volume Down")
+                }
+                SkydiveApp.instance.orchestrator.stop("Stopped by Volume Down")
                 return true
             }
         }
@@ -911,10 +907,10 @@ class SkydiveAccessibilityService :
         when {
             isLiveActive && liveEngine.isAiCurrentlySpeaking() -> {
                 // 1-Tap Instant Barge-In: silence Sky immediately & keep Live listening!
-                liveEngine.bargeInNow("Disela lewat ketukan Orb")
+                liveEngine.bargeInNow("Interrupted by an Orb tap")
             }
             isLiveActive -> {
-                liveEngine.stopSession("Sesi Live dimatikan")
+                liveEngine.stopSession("Live session stopped")
             }
             isWorking -> {
                 orchestrator.stop("")
@@ -965,7 +961,7 @@ class SkydiveAccessibilityService :
         mainExecutor.execute {
             animateOrbTo(targetX, targetY)
         }
-        return "Orb digeser"
+        return "Orb moved"
     }
 
     /**
@@ -983,8 +979,8 @@ class SkydiveAccessibilityService :
             SkydiveApp.instance.shizukuBridge.unbindQuietly()
             SkydiveApp.instance.mediaProjectionEngine.setPausedForPrivacy(true)
             SkydiveLiveForegroundService.stop(applicationContext)
-            SkydiveApp.instance.liveEngine.stopSession("Mode m-Banking aktif")
-            SkydiveApp.instance.orchestrator.stop("Mode m-Banking aktif")
+            SkydiveApp.instance.liveEngine.stopSession("Banking Safe Mode is on")
+            SkydiveApp.instance.orchestrator.stop("Banking Safe Mode is on")
             SkydiveApp.instance.voiceController.stopHandsFree()
             SkydiveApp.instance.voiceController.stopSpeaking()
             WakeWordForegroundService.stop(applicationContext)
@@ -1006,10 +1002,10 @@ class SkydiveAccessibilityService :
             if (nm.getNotificationChannel(BANKING_CHANNEL_ID) == null) {
                 val ch = NotificationChannel(
                     BANKING_CHANNEL_ID,
-                    "Mode m-Banking (Jeda Skydive)",
+                    "Banking Safe Mode (Skydive paused)",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Pintasan 1-ketuk untuk menyalakan kembali Skydive setelah selesai m-Banking"
+                    description = "One-tap shortcut to turn Skydive back on after banking"
                     setSound(null, null)
                     enableVibration(false)
                 }
@@ -1029,27 +1025,27 @@ class SkydiveAccessibilityService :
             )
             val hasHwShortcut = AccessibilityShortcutHelper.isNativeShortcutConfigured(this)
             val shortText = if (hasHwShortcut) {
-                "Selesai transaksi? Tekan pintasan tombol fisik (Power + Vol Naik) atau ketuk di sini."
+                "Finished the transaction? Press the hardware shortcut (Power + Volume Up) or tap here."
             } else {
-                "Selesai transaksi? Ketuk di sini untuk langsung menyalakan Skydive kembali."
+                "Finished the transaction? Tap here to turn Skydive back on."
             }
             val bigText = if (hasHwShortcut) {
-                "Aksesibilitas & Orb dimatikan aman untuk m-Banking. " +
-                    "Setelah selesai transaksi, cukup tekan pintasan tombol fisik Samsung (Power + Volume Naik) " +
-                    "untuk menyalakan Skydive dalam 0,5 detik — atau ketuk notifikasi ini."
+                "Accessibility and the Orb are paused for banking. " +
+                    "When you are done, press the hardware shortcut (Power + Volume Up) " +
+                    "to turn Skydive back on, or tap this notification."
             } else {
-                "Aksesibilitas, Orb, dan Wake Word dimatikan sepenuhnya agar m-Banking berjalan lancar. " +
-                    "Ketuk 'Nyalakan Skydive' setelah selesai. Tip: aktifkan 'Pintasan Skydive Fold' (Power + Vol Naik) " +
-                    "1x saja agar ke depan bisa nyala/mati instan tanpa buka menu Pengaturan!"
+                "Accessibility, the Orb, and the wake word are fully paused so banking apps can run. " +
+                    "Tap Turn Skydive on when you are done. Tip: enable the Skydive Fold shortcut (Power + Volume Up) " +
+                    "once so you can toggle it instantly later."
             }
             val notif = Notification.Builder(this, BANKING_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_sky_status)
-                .setContentTitle("Mode m-Banking Aktif (Skydive Dijeda)")
+                .setContentTitle("Banking Safe Mode is on (Skydive paused)")
                 .setContentText(shortText)
                 .setStyle(Notification.BigTextStyle().bigText(bigText))
                 .setContentIntent(a11yPending)
-                .addAction(Notification.Action.Builder(null, "Nyalakan Skydive", a11yPending).build())
-                .addAction(Notification.Action.Builder(null, "Buka Aplikasi", appPending).build())
+                .addAction(Notification.Action.Builder(null, "Turn Skydive on", a11yPending).build())
+                .addAction(Notification.Action.Builder(null, "Open app", appPending).build())
                 .setAutoCancel(false)
                 .build()
             nm.notify(BANKING_NOTIF_ID, notif)
@@ -1229,8 +1225,11 @@ class SkydiveAccessibilityService :
     ): Triple<String?, Boolean, String> = screenshotMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock Triple(null, false, "")
 
-        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePackage)
         val cfg = SkydiveApp.instance.configStore.config.value
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(
+            activePackage,
+            cfg.extraSensitivePackageSet
+        )
         val projection = SkydiveApp.instance.mediaProjectionEngine
         val shizuku = SkydiveApp.instance.shizukuBridge
         val needsSlowFallback = !(cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) &&
@@ -1308,8 +1307,11 @@ class SkydiveAccessibilityService :
     ): Pair<Bitmap?, Boolean> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to false
 
-        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePackage)
         val cfg = SkydiveApp.instance.configStore.config.value
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(
+            activePackage,
+            cfg.extraSensitivePackageSet
+        )
         val projection = SkydiveApp.instance.mediaProjectionEngine
         val shizuku = SkydiveApp.instance.shizukuBridge
         val shizukuReady = shizuku.isReady && !isBankingPkg
@@ -1477,8 +1479,8 @@ class SkydiveAccessibilityService :
         refreshDisplayMetrics()
         val geometry = SkydiveApp.instance.foldDisplayManager.geometry.value
         val activePkg = lastForegroundPackage.ifBlank { "android" }
-        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePkg)
         val cfg = SkydiveApp.instance.configStore.config.value
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePkg, cfg.extraSensitivePackageSet)
         val projection = SkydiveApp.instance.mediaProjectionEngine
 
         // Fast lock-free GPU path (<2 ms) when MediaProjection is active
@@ -1520,7 +1522,9 @@ class SkydiveAccessibilityService :
             bmp.recycle()
             return null
         }
-        return bmp
+        val redacted = SetOfMarkRenderer.redactBitmapIfEnabled(bmp)
+        if (redacted !== bmp) bmp.recycle()
+        return redacted
     }
 
     private fun getInstalledAppsHint(): String {
@@ -1663,7 +1667,12 @@ class SkydiveAccessibilityService :
             pixelHash = dHash
         }
 
-        return ScreenSnapshot(
+        val extraRects = if (includeScreenshot) {
+            UiTreePruner.extractAllSensitiveRects(rawElements, geometry)
+        } else {
+            UiTreePruner.extractAllSensitiveRects(rawElements, geometry)
+        }
+        val snapshot = ScreenSnapshot(
             packageName = pkgName,
             nodes = pruned,
             geometry = geometry,
@@ -1672,8 +1681,11 @@ class SkydiveAccessibilityService :
             installedAppsHint = getInstalledAppsHint(),
             visibleWindowPackages = visiblePkgs,
             isKeyboardOpen = keyboardOpen,
-            visualPixelHash = pixelHash
+            visualPixelHash = pixelHash,
+            extraSensitiveRects = extraRects
         )
+        LatestUiSnapshotStore.update(snapshot)
+        return snapshot
     }
 
     /**
@@ -1835,54 +1847,54 @@ class SkydiveAccessibilityService :
         return when (action) {
             is AgentAction.TapNode -> {
                 val origNode = snapshot.nodes.firstOrNull { it.somId == action.somId }
-                    ?: return "Elemen #${action.somId} tidak ditemukan"
+                    ?: return "Element #${action.somId} was not found"
                 val liveTarget = resolveLiveLockOnTarget(origNode)
-                    ?: return "TARGET_MOVED_OFFSCREEN: Elemen '${origNode.displayLabel}' sudah bergeser keluar layar sebelum diketuk (dibatalkan agar tidak salah pencet elemen lain)."
+                    ?: return "TARGET_MOVED_OFFSCREEN: Element '${origNode.displayLabel}' moved off-screen before the tap (cancelled to avoid hitting another control)."
                 val ok = performTap(liveTarget.boundsPx.centerX.toFloat(), liveTarget.boundsPx.centerY.toFloat())
-                if (ok) "OK" else "Gagal ketuk"
+                if (ok) "OK" else "Tap failed"
             }
 
             is AgentAction.TapNormalized -> {
                 val (px, py) = geom.toPixels(action.xNorm, action.yNorm)
                 val ok = performTap(px, py)
-                if (ok) "OK" else "Gagal ketuk"
+                if (ok) "OK" else "Tap failed"
             }
 
             is AgentAction.LongPressNode -> {
                 val origNode = snapshot.nodes.firstOrNull { it.somId == action.somId }
-                    ?: return "Elemen #${action.somId} tidak ditemukan"
+                    ?: return "Element #${action.somId} was not found"
                 val liveTarget = resolveLiveLockOnTarget(origNode)
-                    ?: return "TARGET_MOVED_OFFSCREEN: Elemen '${origNode.displayLabel}' sudah bergeser keluar layar sebelum ditekan lama."
+                    ?: return "TARGET_MOVED_OFFSCREEN: Element '${origNode.displayLabel}' moved off-screen before the long press."
                 val ok = performLongPress(liveTarget.boundsPx.centerX.toFloat(), liveTarget.boundsPx.centerY.toFloat(), action.durationMs)
-                if (ok) "OK" else "Gagal tekan lama"
+                if (ok) "OK" else "Long press failed"
             }
 
             is AgentAction.LongPressNormalized -> {
                 val (px, py) = geom.toPixels(action.xNorm, action.yNorm)
                 val ok = performLongPress(px, py, action.durationMs)
-                if (ok) "OK" else "Gagal tekan lama"
+                if (ok) "OK" else "Long press failed"
             }
 
             is AgentAction.DoubleTapNode -> {
                 val origNode = snapshot.nodes.firstOrNull { it.somId == action.somId }
-                    ?: return "Elemen #${action.somId} tidak ditemukan"
+                    ?: return "Element #${action.somId} was not found"
                 val liveTarget = resolveLiveLockOnTarget(origNode)
-                    ?: return "TARGET_MOVED_OFFSCREEN: Elemen '${origNode.displayLabel}' sudah bergeser keluar layar sebelum diketuk ganda."
+                    ?: return "TARGET_MOVED_OFFSCREEN: Element '${origNode.displayLabel}' moved off-screen before the double tap."
                 val ok = performDoubleTap(liveTarget.boundsPx.centerX.toFloat(), liveTarget.boundsPx.centerY.toFloat())
-                if (ok) "OK" else "Gagal ketuk ganda"
+                if (ok) "OK" else "Double tap failed"
             }
 
             is AgentAction.DoubleTapNormalized -> {
                 val (px, py) = geom.toPixels(action.xNorm, action.yNorm)
                 val ok = performDoubleTap(px, py)
-                if (ok) "OK" else "Gagal ketuk ganda"
+                if (ok) "OK" else "Double tap failed"
             }
 
             is AgentAction.DragNormalized -> {
                 val (sx, sy) = geom.toPixels(action.startXNorm, action.startYNorm)
                 val (ex, ey) = geom.toPixels(action.endXNorm, action.endYNorm)
                 val ok = performDrag(sx, sy, ex, ey, action.durationMs)
-                if (ok) "OK" else "Gagal geser drag"
+                if (ok) "OK" else "Drag failed"
             }
 
             is AgentAction.PinchZoom -> {
@@ -1892,14 +1904,14 @@ class SkydiveAccessibilityService :
                 val (f2Sx, f2Sy) = geom.toPixels(f2.first.first, f2.first.second)
                 val (f2Ex, f2Ey) = geom.toPixels(f2.second.first, f2.second.second)
                 val ok = performPinchZoom(f1Sx, f1Sy, f1Ex, f1Ey, f2Sx, f2Sy, f2Ex, f2Ey, action.durationMs)
-                if (ok) "OK" else "Gagal zoom 2 jari"
+                if (ok) "OK" else "Two-finger zoom failed"
             }
 
             is AgentAction.TwoFingerTap -> {
                 val (x1, y1) = geom.toPixels(action.x1Norm, action.y1Norm)
                 val (x2, y2) = geom.toPixels(action.x2Norm, action.y2Norm)
                 val ok = performTwoFingerTap(x1, y1, x2, y2, action.durationMs)
-                if (ok) "OK" else "Gagal ketuk 2 jari"
+                if (ok) "OK" else "Two-finger tap failed"
             }
 
             is AgentAction.TypeText -> {
@@ -2126,7 +2138,7 @@ class SkydiveAccessibilityService :
 
                 if (finalTypedOk) {
                     when {
-                        action.clearOnly -> "Kolom dikosongkan"
+                        action.clearOnly -> "Field cleared"
                         action.submit -> {
                             val checkSnap = postSubmitSnap ?: captureSnapshot(includeScreenshot = false, forceFresh = true)
                             val stillUnsent = LiveTargetLockOn.isTextStillPresentInInput(checkSnap.nodes, effectiveText)
@@ -2136,22 +2148,22 @@ class SkydiveAccessibilityService :
                                 tappedSubmitBtn = tappedSubmitBtn
                             )
                             if (!stillUnsent || searchSubmitted) {
-                                "TEKS_TERKIRIM: Teks sudah diisi dan dikirim."
+                                "TEXT_SENT: Text was filled and sent."
                             } else {
                                 val inputBoundsRect = typedResult.third.takeIf { !it.isEmpty }?.let { r ->
                                     NodeRect(r.left, r.top, r.right, r.bottom)
                                 }
                                 val sendHint = LiveTargetLockOn.findSubmitButtonForInput(checkSnap.nodes, inputBoundsRect)
                                 val hintStr = sendHint?.let {
-                                    " Tombol kirim terlihat: [${it.somId}] \"${it.displayLabel}\" @(${it.boundsNorm.centerX},${it.boundsNorm.centerY})."
+                                    " Send button visible: [${it.somId}] \"${it.displayLabel}\" @(${it.boundsNorm.centerX},${it.boundsNorm.centerY})."
                                 }.orEmpty()
-                                "TEKS_TERISI_BELUM_TERKIRIM: Teks sudah tertulis di kolom input, tetapi BELUM terkirim (masih berada di kotak ketik).$hintStr Segera ketuk tombol kirim — JANGAN bilang sudah terkirim!"
+                                "TEXT_FILLED_NOT_SENT: Text is in the input field but has NOT been sent.$hintStr Tap Send next — do not say it was sent!"
                             }
                         }
-                        else -> "Teks terisi di kolom input (belum dikirim)."
+                        else -> "Text filled in the input field (not sent yet)."
                     }
                 } else {
-                    "Kolom input tidak ditemukan"
+                    "Input field not found"
                 }
             }
 
@@ -2174,7 +2186,7 @@ class SkydiveAccessibilityService :
                     if (!ok) break
                     if (i < count - 1) delay(240L)
                 }
-                if (ok) "OK" else "Gagal geser"
+                if (ok) "OK" else "Swipe failed"
             }
 
             is AgentAction.SystemKey -> {
@@ -2186,12 +2198,12 @@ class SkydiveAccessibilityService :
                     SystemKeyAction.QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
                 }
                 val ok = performGlobalAction(globalAction)
-                if (ok) "OK" else "Gagal tombol sistem"
+                if (ok) "OK" else "System key failed"
             }
 
             is AgentAction.OpenApp -> {
                 val (res, resolvedPkg) = launchApp(action.packageName, action.appName)
-                if (res == "Aplikasi dibuka" && !resolvedPkg.isNullOrBlank()) {
+                if (res == "App opened" && !resolvedPkg.isNullOrBlank()) {
                     waitForAppInForeground(resolvedPkg)
                 }
                 res
@@ -2226,7 +2238,7 @@ class SkydiveAccessibilityService :
                         }
                         delay(180L)
                     }
-                    if (matched) "Elemen '$expected' muncul di layar" else "Timeout menunggu '$expected'"
+                    if (matched) "Element '$expected' appeared on screen" else "Timed out waiting for '$expected'"
                 } else {
                     delay(action.durationMs.coerceIn(200L, 5000L))
                     "Menunggu selesai"
@@ -2245,7 +2257,7 @@ class SkydiveAccessibilityService :
         val k = keyName.lowercase().trim()
         val shizuku = SkydiveApp.instance.shizukuBridge
         if (k == "select_all") {
-            if (shizuku.isReady && shizuku.selectAllAndDelete(activePackage)) return "Teks dipilih & dihapus"
+            if (shizuku.isReady && shizuku.selectAllAndDelete(activePackage)) return "Text selected and deleted"
             val ok = withContext(Dispatchers.Main) {
                 val target = runCatching { super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
                 val len = target?.text?.length ?: 0
@@ -2257,7 +2269,7 @@ class SkydiveAccessibilityService :
                     target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
                 } else false
             }
-            return if (ok) "Semua teks dipilih" else "Gagal memilih teks"
+            return if (ok) "All text selected" else "Could not select text"
         }
         val keyCode = when (k) {
             "enter", "submit", "go" -> KeyEvent.KEYCODE_ENTER
@@ -2273,10 +2285,10 @@ class SkydiveAccessibilityService :
             "dpad_left" -> KeyEvent.KEYCODE_DPAD_LEFT
             "dpad_right" -> KeyEvent.KEYCODE_DPAD_RIGHT
             "dpad_center" -> KeyEvent.KEYCODE_DPAD_CENTER
-            else -> return "Tombol '$keyName' tidak dikenal"
+            else -> return "Key '$keyName' is unknown"
         }
         if (shizuku.isReady && shizuku.keyEvent(keyCode, activePackage)) {
-            return "Tombol $k ditekan"
+            return "Pressed key $k"
         }
         // Graceful pure-Accessibility fallback when Shizuku is off
         val a11yOk = withContext(Dispatchers.Main) {
@@ -2300,7 +2312,7 @@ class SkydiveAccessibilityService :
                 else -> false
             }
         }
-        return if (a11yOk) "Tombol $k ditekan" else "Tombol $k butuh Shizuku aktif atau gunakan ketuk layar"
+        return if (a11yOk) "Pressed key $k" else "Key $k needs Shizuku enabled, or tap the screen instead"
     }
 
     private suspend fun executeScrollAndFind(
@@ -2308,7 +2320,7 @@ class SkydiveAccessibilityService :
         geom: com.skydive.fold.core.fold.DisplayGeometry
     ): String {
         val query = action.query.trim()
-        if (query.isBlank()) return "Kata kunci pencarian kosong"
+        if (query.isBlank()) return "Search query is empty"
         val maxScrolls = action.maxScrolls.coerceIn(1, 8)
         var lastFp = ""
         for (attempt in 0..maxScrolls) {
@@ -2318,15 +2330,15 @@ class SkydiveAccessibilityService :
                 return if (action.tapWhenFound) {
                     val liveTarget = resolveLiveLockOnTarget(best) ?: best
                     val ok = performTap(liveTarget.boundsPx.centerX.toFloat(), liveTarget.boundsPx.centerY.toFloat())
-                    if (ok) "Ditemukan & diketuk: '${liveTarget.displayLabel}'" else "Ditemukan '${liveTarget.displayLabel}' namun gagal ketuk"
+                    if (ok) "Found and tapped: '${liveTarget.displayLabel}'" else "Found '${liveTarget.displayLabel}' but the tap failed"
                 } else {
-                    "Ditemukan di layar: [${best.somId}] '${best.displayLabel}'"
+                    "Found on screen: [${best.somId}] '${best.displayLabel}'"
                 }
             }
             if (attempt == maxScrolls) break
             val curFp = liveSnap.stateFingerprint
             if (attempt > 0 && curFp == lastFp) {
-                return "Sudah sampai ujung daftar — '$query' tidak ditemukan"
+                return "Reached the end of the list — '$query' was not found"
             }
             lastFp = curFp
             performSwipe(
@@ -2339,7 +2351,7 @@ class SkydiveAccessibilityService :
             )
             delay(320L)
         }
-        return "Tidak menemukan '$query' setelah $maxScrolls kali geser"
+        return "Did not find '$query' after $maxScrolls scrolls"
     }
 
     override fun showTapIndicator(xNorm: Int, yNorm: Int) = Unit
@@ -3017,9 +3029,9 @@ class SkydiveAccessibilityService :
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
                 startActivity(rootSettings)
-                "Aplikasi dibuka" to "com.android.settings"
+                "App opened" to "com.android.settings"
             }.getOrElse { err ->
-                "Gagal membuka Pengaturan: ${err.message}" to null
+                "Could not open Settings: ${err.message}" to null
             }
         }
         // 2. Samsung One UI 8 Device Care (com.samsung.android.lool): launcher icon is hidden by default in One UI 8,
@@ -3035,26 +3047,26 @@ class SkydiveAccessibilityService :
                 } else {
                     startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                "Aplikasi dibuka" to "com.samsung.android.lool"
+                "App opened" to "com.samsung.android.lool"
             }.getOrElse { err ->
-                "Gagal membuka Perawatan perangkat: ${err.message}" to null
+                "Could not open Device care: ${err.message}" to null
             }
         }
 
         val direct = if (packageName.isNotBlank()) pm.getLaunchIntentForPackage(packageName) else null
         val intent = direct ?: findInstalledAppByLabel(appName)
-        if (intent == null) return "Aplikasi \"$appName\" tidak terpasang" to null
+        if (intent == null) return "App \"$appName\" is not installed" to null
         val resolvedPkg = intent.`package` ?: intent.component?.packageName ?: packageName.ifBlank { null }
         return runCatching {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
-            "Aplikasi dibuka" to resolvedPkg
+            "App opened" to resolvedPkg
         }.getOrElse { err ->
             val shizuku = SkydiveApp.instance.shizukuBridge
             if (shizuku.isReady && !resolvedPkg.isNullOrBlank() && shizuku.launchPackageViaAm(resolvedPkg)) {
-                "Aplikasi dibuka" to resolvedPkg
+                "App opened" to resolvedPkg
             } else {
-                "Gagal membuka \"$appName\": ${err.message}" to null
+                "Could not open \"$appName\": ${err.message}" to null
             }
         }
     }
@@ -3139,7 +3151,7 @@ class SkydiveAccessibilityService :
                 DeepIntentKind.WEB_URL -> {
                     val safeUrl = action.queryOrUri.trim()
                     if (!safeUrl.startsWith("https://", ignoreCase = true)) {
-                        return "Gagal jalankan intent: hanya URL https:// yang diizinkan"
+                        return "Could not launch intent: only https:// URLs are allowed"
                     }
                     Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))
                 }
@@ -3149,7 +3161,7 @@ class SkydiveAccessibilityService :
                 }
                 DeepIntentKind.SETTINGS_PAGE -> {
                     val resolvedSettingsIntent = resolveSafeSettingsIntent(action.queryOrUri.trim())
-                        ?: return "Gagal jalankan intent: halaman pengaturan '${action.queryOrUri}' tidak dikenal"
+                        ?: return "Could not launch intent: settings page '${action.queryOrUri}' is unknown"
                     resolvedSettingsIntent
                 }
                 DeepIntentKind.WHATSAPP_CHAT -> {
@@ -3165,7 +3177,7 @@ class SkydiveAccessibilityService :
                             "https://wa.me/$intl$encodedMsg"
                         }
                         else -> {
-                            return "Buka WhatsApp dulu (`open_app(app_name=\"WhatsApp\")`) lalu cari kontak '$targetRaw' karena kontak berupa nama, bukan nomor WA."
+                            return "Open WhatsApp first (`open_app(app_name=\"WhatsApp\")`) then search for contact '$targetRaw' because this is a name, not a WhatsApp number."
                         }
                     }
                     Intent(Intent.ACTION_VIEW, Uri.parse(waUri))
@@ -3184,7 +3196,7 @@ class SkydiveAccessibilityService :
                     throw err
                 }
             }
-        }.getOrElse { e -> "Gagal jalankan intent: ${e.message}" }
+        }.getOrElse { e -> "Could not launch intent: ${e.message}" }
     }
 
     private fun resolveSafeSettingsIntent(raw: String): Intent? {

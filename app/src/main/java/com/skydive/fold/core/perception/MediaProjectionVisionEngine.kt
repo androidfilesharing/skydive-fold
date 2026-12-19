@@ -63,7 +63,7 @@ data class VisualSignature144(
 
         fun toNormalizedRegionHint(): String {
             if (changedCellsCount <= 0 || minCol > maxCol || minRow > maxRow) return "stabil"
-            if (changedCellsCount >= 48) return "transisi layar penuh"
+            if (changedCellsCount >= 48) return "full-screen transition"
             val x1 = (minCol * 1000) / GRID_DIM
             val y1 = (minRow * 1000) / GRID_DIM
             val x2 = ((maxCol + 1) * 1000) / GRID_DIM
@@ -571,11 +571,15 @@ class MediaProjectionVisionEngine(private val context: Context) {
             lastVisualChangeAtMs = now
 
             // Render sharp 960px keyframe with 4-edge 0..1000 ruler so Frontier Vision Brain reads icons & coords clearly!
+            val redact = runCatching {
+                com.skydive.fold.SkydiveApp.instance.configStore.config.value.enablePrivacyRedaction
+            }.getOrDefault(true)
             val jpegB64 = SetOfMarkRenderer.renderAnnotatedBase64(
                 source = bmpCopy,
-                nodes = emptyList(),
+                nodes = LatestUiSnapshotStore.nodes,
                 drawMarks = false,
-                redactSecrets = false,
+                redactSecrets = redact,
+                extraSensitiveRects = LatestUiSnapshotStore.extraSensitiveRects,
                 targetShortEdge = 640,
                 jpegQuality = 68,
                 drawCoordinateGrid = forceCoordinateRuler

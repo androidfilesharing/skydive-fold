@@ -1,11 +1,11 @@
 package com.skydive.fold.core.routing
 
 import android.util.Log
-import com.skydive.fold.core.config.AgentConfig
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.config.AgentMode
-import com.skydive.fold.core.llm.GeminiClient
+import com.skydive.fold.core.llm.LlmClientFactory
 import com.skydive.fold.core.llm.SystemPrompts
+import com.skydive.fold.core.safety.OnDeviceConfirmationPolicy
 import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.TaskRecord
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
@@ -79,7 +79,7 @@ class AgentOrchestrator(
             it.copy(
                 phase = if (isListening) AgentPhase.LISTENING else if (it.phase == AgentPhase.LISTENING) AgentPhase.IDLE else it.phase,
                 liveTranscript = text,
-                statusHeadline = if (isListening) "Mendengarkan..." else it.statusHeadline
+                statusHeadline = if (isListening) "Listening..." else it.statusHeadline
             )
         }
     }
@@ -87,7 +87,7 @@ class AgentOrchestrator(
     fun confirmPendingAction(proceed: Boolean) {
         confirmationGate?.complete(proceed)
         confirmationGate = null
-        if (!proceed) stop("Dibatalkan")
+        if (!proceed) stop("Cancelled")
     }
 
     fun resumeFromSecureHandoff() {
@@ -95,7 +95,7 @@ class AgentOrchestrator(
         handoffResumeGate = null
     }
 
-    fun stop(reason: String = "Dihentikan") {
+    fun stop(reason: String = "Stopped") {
         confirmationGate?.complete(false)
         confirmationGate = null
         handoffResumeGate?.complete(false)
@@ -219,8 +219,8 @@ class AgentOrchestrator(
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.ERROR,
-                    statusHeadline = "Aksesibilitas belum aktif",
-                    detailMessage = "Aktifkan Layanan Aksesibilitas Skydive Fold terlebih dahulu."
+                    statusHeadline = "Accessibility is off",
+                    detailMessage = "Turn on the Skydive Fold accessibility service first."
                 )
             }
             return
@@ -241,7 +241,7 @@ class AgentOrchestrator(
             it.copy(
                 phase = AgentPhase.THINKING,
                 currentGoal = goal,
-                statusHeadline = "Memproses...",
+                statusHeadline = "Working...",
                 detailMessage = "",
                 stepNumber = 0,
                 visualAnnotation = null
@@ -289,28 +289,24 @@ class AgentOrchestrator(
                 _uiState.update {
                     it.copy(
                         phase = AgentPhase.ERROR,
-                        statusHeadline = "Gemini API Key kosong",
-                        detailMessage = "Isi Gemini API Key di Setelan untuk perintah kompleks."
+                        statusHeadline = "API key missing",
+                        detailMessage = "Add an API key for the selected provider in Settings."
                     )
                 }
                 return
             }
 
-            val client = GeminiClient(
-                baseUrl = AgentConfig.GEMINI_BASE_URL,
-                apiKey = apiKey,
-                modelId = cfg.activeClassicModelId
-            )
+            val client = LlmClientFactory.create(cfg)
             val sysPrompt = SystemPrompts.buildMainSystemPrompt(mode, cfg.speechLanguage)
             val maxSteps = 16
             var totalCost = 0.0
             var stepsDone = 0
 
             for (step in 1..maxSteps) {
-                _uiState.update { it.copy(phase = AgentPhase.THINKING, stepNumber = step, statusHeadline = "Langkah $step...") }
+                _uiState.update { it.copy(phase = AgentPhase.THINKING, stepNumber = step, statusHeadline = "Step $step...") }
                 val snap = currentBridge.captureSnapshot(includeScreenshot = true, forceFresh = true, drawMarks = true)
                 if (snap.isFlagSecureDetected) {
-                    val resumed = pauseForSecureHandoff("Layar aman terdeteksi. Selesaikan secara manual.")
+                    val resumed = pauseForSecureHandoff("Secure screen detected. Finish this step yourself.")
                     if (!resumed) return
                     continue
                 }
@@ -339,7 +335,7 @@ class AgentOrchestrator(
 
                 val action = parseAction(resp.payload, snap)
                 if (action is AgentAction.Done) {
-                    val ans = action.answer.ifBlank { "Selesai" }
+                    val ans = action.answer.ifBlank { "Done" }
                     _uiState.update {
                         it.copy(
                             phase = AgentPhase.DONE,
@@ -390,7 +386,23 @@ class AgentOrchestrator(
                     return
                 }
 
-                if (action.isSensitive && cfg.confirmSensitiveActions) {
+                OnDeviceConfirmationPolicy.ignoreModelFlags(null, resp.payload.sensitive)
+                val targetNode = when (action) {
+                    is AgentAction.TapNode -> snap.nodes.firstOrNull { it.somId == action.somId }
+                    is AgentAction.LongPressNode -> snap.nodes.firstOrNull { it.somId == action.somId }
+                    is AgentAction.DoubleTapNode -> snap.nodes.firstOrNull { it.somId == action.somId }
+                    is AgentAction.TypeText -> action.somId?.let { id -> snap.nodes.firstOrNull { it.somId == id } }
+                    else -> null
+                }
+                val risk = OnDeviceConfirmationPolicy.classifyAction(
+                    action = action,
+                    packageName = snap.packageName,
+                    targetText = targetNode?.text ?: action.label,
+                    contentDescription = targetNode?.contentDescription.orEmpty(),
+                    viewId = targetNode?.viewId.orEmpty(),
+                    extraSensitivePackages = cfg.extraSensitivePackageSet
+                )
+                if (cfg.confirmSensitiveActions && risk != ActionRiskLevel.NONE) {
                     val approved = awaitConfirmation(action)
                     if (!approved) return
                 }
@@ -416,8 +428,8 @@ class AgentOrchestrator(
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.DONE,
-                    statusHeadline = "Batas langkah tercapai",
-                    detailMessage = "Silakan lanjutkan dengan perintah berikutnya."
+                    statusHeadline = "Step limit reached",
+                    detailMessage = "Continue with the next command when you are ready."
                 )
             }
         } catch (_: CancellationException) {
@@ -427,7 +439,7 @@ class AgentOrchestrator(
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.ERROR,
-                    statusHeadline = "Gagal menjalankan perintah",
+                    statusHeadline = "Could not run that command",
                     detailMessage = t.message?.take(120).orEmpty()
                 )
             }
@@ -461,26 +473,27 @@ class AgentOrchestrator(
 
     private fun parseAction(p: LlmActionPayload, snap: ScreenSnapshot): AgentAction {
         val act = p.action.lowercase().trim()
-        val sensitive = p.sensitive == true
+        OnDeviceConfirmationPolicy.ignoreModelFlags(null, p.sensitive)
+        val sensitive = false
         return when (act) {
             "tap" -> {
                 val id = p.som_id
-                if (id != null) AgentAction.TapNode(id, p.instruction ?: "Ketuk #$id", sensitive)
-                else AgentAction.TapNormalized(p.x ?: 500, p.y ?: 500, p.instruction ?: "Ketuk", sensitive)
+                if (id != null) AgentAction.TapNode(id, p.instruction ?: "Tap #$id", sensitive)
+                else AgentAction.TapNormalized(p.x ?: 500, p.y ?: 500, p.instruction ?: "Tap", sensitive)
             }
-            "tap_xy" -> AgentAction.TapNormalized((p.x ?: 500).coerceIn(0, 1000), (p.y ?: 500).coerceIn(0, 1000), p.instruction ?: "Ketuk", sensitive)
+            "tap_xy" -> AgentAction.TapNormalized((p.x ?: 500).coerceIn(0, 1000), (p.y ?: 500).coerceIn(0, 1000), p.instruction ?: "Tap", sensitive)
             "long_press" -> {
                 val id = p.som_id
-                if (id != null) AgentAction.LongPressNode(id, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Tekan lama", sensitive)
-                else AgentAction.LongPressNormalized(p.x ?: 500, p.y ?: 500, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Tekan lama", sensitive)
+                if (id != null) AgentAction.LongPressNode(id, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Long press", sensitive)
+                else AgentAction.LongPressNormalized(p.x ?: 500, p.y ?: 500, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Long press", sensitive)
             }
-            "long_press_xy" -> AgentAction.LongPressNormalized(p.x ?: 500, p.y ?: 500, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Tekan lama", sensitive)
+            "long_press_xy" -> AgentAction.LongPressNormalized(p.x ?: 500, p.y ?: 500, (p.duration_ms ?: 750).toLong(), p.instruction ?: "Long press", sensitive)
             "double_tap" -> {
                 val id = p.som_id
-                if (id != null) AgentAction.DoubleTapNode(id, p.instruction ?: "Ketuk ganda")
-                else AgentAction.DoubleTapNormalized(p.x ?: 500, p.y ?: 500, p.instruction ?: "Ketuk ganda")
+                if (id != null) AgentAction.DoubleTapNode(id, p.instruction ?: "Double tap")
+                else AgentAction.DoubleTapNormalized(p.x ?: 500, p.y ?: 500, p.instruction ?: "Double tap")
             }
-            "drag_xy" -> AgentAction.DragNormalized(p.x1 ?: p.x ?: 500, p.y1 ?: p.y ?: 500, p.x2 ?: 500, p.y2 ?: 500, (p.duration_ms ?: 450).toLong(), p.instruction ?: "Seret")
+            "drag_xy" -> AgentAction.DragNormalized(p.x1 ?: p.x ?: 500, p.y1 ?: p.y ?: 500, p.x2 ?: 500, p.y2 ?: 500, (p.duration_ms ?: 450).toLong(), p.instruction ?: "Drag")
             "pinch_zoom" -> AgentAction.PinchZoom(p.x ?: 500, p.y ?: 500, p.zoom_in ?: true, p.spread ?: 220, (p.duration_ms ?: 420).toLong())
             "two_finger_tap" -> AgentAction.TwoFingerTap(p.x1 ?: 350, p.y1 ?: 500, p.x2 ?: 650, p.y2 ?: 500, (p.duration_ms ?: 110).toLong())
             "type" -> AgentAction.TypeText(p.som_id, p.text.orEmpty(), p.submit == true, p.append == true, p.clear_only == true, p.x, p.y)
@@ -527,21 +540,21 @@ class AgentOrchestrator(
                     else -> DeepIntentKind.WEB_SEARCH
                 }
                 val q = if (kind == DeepIntentKind.WHATSAPP_CHAT && !p.message.isNullOrBlank()) "${p.query}|${p.message}" else p.query.orEmpty()
-                AgentAction.LaunchDeepIntent(kind, q, p.instruction ?: "Aksi cepat")
+                AgentAction.LaunchDeepIntent(kind, q, p.instruction ?: "Quick action")
             }
             "device_control" -> {
                 val kind = runCatching { DeviceControlKind.valueOf(p.control.orEmpty().uppercase()) }.getOrNull()
-                    ?: return AgentAction.Done(p.answer ?: "Kontrol tidak dikenal")
+                    ?: return AgentAction.Done(p.answer ?: "Unknown control")
                 AgentAction.DeviceControl(kind, p.value, p.minutes, p.text ?: p.stream, p.instruction ?: kind.name, sensitive)
             }
             "guide" -> {
                 val b: NodeRect? = p.som_id?.let { id -> snap.nodes.firstOrNull { it.somId == id }?.boundsNorm }
-                AgentAction.GuideHighlight(p.som_id, b, p.instruction ?: "Ketuk di sini")
+                AgentAction.GuideHighlight(p.som_id, b, p.instruction ?: "Tap here")
             }
             "wait" -> AgentAction.Wait((p.duration_ms ?: 1000).toLong(), p.expected_text)
-            "handoff" -> AgentAction.RequestSecureHandoff(p.instruction ?: "Layar aman")
-            "ask_user" -> AgentAction.AskUser(p.answer ?: p.instruction ?: "Butuh konfirmasi")
-            "done" -> AgentAction.Done(p.answer ?: p.instruction ?: "Selesai")
+            "handoff" -> AgentAction.RequestSecureHandoff(p.instruction ?: "Secure screen")
+            "ask_user" -> AgentAction.AskUser(p.answer ?: p.instruction ?: "Need confirmation")
+            "done" -> AgentAction.Done(p.answer ?: p.instruction ?: "Done")
             else -> AgentAction.UnknownAction(act)
         }
     }

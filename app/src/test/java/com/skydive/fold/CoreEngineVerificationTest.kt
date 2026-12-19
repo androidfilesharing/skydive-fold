@@ -36,6 +36,8 @@ class CoreEngineVerificationTest {
 
         // Cover 6.5" (1080 x 2520 @ 420 dpi)
         mgr.updateMetrics(widthPx = 1080, heightPx = 2520, densityDpi = 420)
+        assertEquals(FoldPosture.STANDARD, mgr.geometry.value.posture)
+        mgr.updateMetrics(widthPx = 1080, heightPx = 2520, densityDpi = 420, hasFoldingFeature = true)
         assertEquals(FoldPosture.COVER_FOLDED, mgr.geometry.value.posture)
         val (nx, ny) = mgr.geometry.value.toNormalized(540, 1260)
         assertEquals(500, nx)
