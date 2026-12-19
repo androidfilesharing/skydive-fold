@@ -131,11 +131,11 @@ class Skydive30ArchitectureVerificationTest {
     fun mediaProjectionOrientationAndSpatialMotionDetectorVerified() {
         val coverPortrait = MediaProjectionVisionEngine.computeCaptureDimensions(1080, 2520)
         assertTrue(coverPortrait.second > coverPortrait.first)
-        assertEquals(960, coverPortrait.second)
+        assertEquals(1280, coverPortrait.second)
 
         val coverLandscape = MediaProjectionVisionEngine.computeCaptureDimensions(2520, 1080)
         assertTrue(coverLandscape.first > coverLandscape.second)
-        assertEquals(960, coverLandscape.first)
+        assertEquals(1280, coverLandscape.first)
 
         val baseCells = IntArray(144) { 120 }
         val sigA = VisualSignature144(baseCells, "abcd1234")

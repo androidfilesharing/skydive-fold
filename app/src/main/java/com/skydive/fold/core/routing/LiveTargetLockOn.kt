@@ -1,5 +1,6 @@
 package com.skydive.fold.core.routing
 
+import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.ScreenSnapshot
 import com.skydive.fold.core.perception.UiNode
 import java.util.Locale
@@ -79,6 +80,34 @@ object LiveTargetLockOn {
         "variasi", "kunjungi", "toko", "bagikan", "share", "komentar", "salin", "copy"
     )
 
+    private val uiActionSynonyms: Map<String, Set<String>> = mapOf(
+        "kirim" to setOf("kirim", "send"),
+        "send" to setOf("send", "kirim"),
+        "cari" to setOf("cari", "search", "telusuri"),
+        "search" to setOf("search", "cari", "telusuri"),
+        "telusuri" to setOf("telusuri", "search", "cari"),
+        "tutup" to setOf("tutup", "close", "batalkan", "cancel", "batal"),
+        "close" to setOf("close", "tutup", "cancel"),
+        "batal" to setOf("batal", "batalkan", "cancel"),
+        "batalkan" to setOf("batalkan", "batal", "cancel", "tutup"),
+        "cancel" to setOf("cancel", "batalkan", "batal", "tutup"),
+        "hapus" to setOf("hapus", "delete", "remove", "bersihkan"),
+        "delete" to setOf("delete", "hapus", "remove"),
+        "beli" to setOf("beli", "buy", "checkout"),
+        "lanjut" to setOf("lanjut", "next", "continue"),
+        "kembali" to setOf("kembali", "back", "navigate")
+    )
+
+    private val composePlaceholderTextRegex = Regex(
+        "(?i)\\b(ketik|tulis|type\\s+a?\\s*message|write\\s+a?\\s*(?:message|comment)|tambahkan\\s+komentar|add\\s+a?\\s*comment)\\b"
+    )
+
+    private val composePlaceholderViewIdRegex = Regex(
+        "(?i)\\b(input|compose|edit|comment\\s*box|message\\s*box|search\\s*box|search\\s*bar|chat\\s*input)\\b"
+    )
+
+    private val submitButtonTokens = setOf("send", "kirim", "cari", "search", "telusuri", "submit")
+
     private val negationOrPositionalOrComparativeRegex = Regex(
         "\\b(jangan|bukan|selain|kecuali|sebelahnya|yang\\s+(?:pertama|kedua|ketiga|keempat|kiri|kanan|atas|bawah|teratas|terakhir)|" +
             "sebelah\\s+(?:kiri|kanan)|paling\\s+(?:murah|mahal|atas|bawah|laris|dekat|baru)|" +
@@ -118,10 +147,10 @@ object LiveTargetLockOn {
             )
         }
 
-        // Pass 2: Normalized multi-token match (handles hyphens like "Magical-3", inserted words like "Lit Pro")
+        // Pass 2: Normalized multi-token match (handles hyphens, underscores, camelCase like send_btn / buttonSend)
         val minRequired = if (queryTokens.size <= 2) queryTokens.size else maxOf(2, (queryTokens.size * 0.75f).toInt())
-        return eligible.mapNotNull { n ->
-            val nodeTokens = tokenizeNormalized("${n.text} ${n.contentDescription} ${n.displayLabel}")
+        val tokenMatches = eligible.mapNotNull { n ->
+            val nodeTokens = tokenizeNormalized("${n.text} ${n.contentDescription} ${n.viewId} ${n.displayLabel}")
             if (nodeTokens.isEmpty()) return@mapNotNull null
             var matched = 0
             for (qt in queryTokens) {
@@ -131,8 +160,109 @@ object LiveTargetLockOn {
         }.sortedWith(
             compareByDescending<Pair<UiNode, Int>> { it.second }
                 .thenByDescending { it.first.isClickable }
+                .thenBy { it.first.boundsPx.area }
                 .thenBy { it.first.boundsPx.top }
         ).map { it.first }
+        if (tokenMatches.isNotEmpty()) return tokenMatches
+
+        // Pass 3: Safe bilingual UI-action synonym fallback ONLY when every query token is a known UI action word
+        // (e.g. "Kirim" -> Shopee/WA "send_btn" / "btn_send", "Tutup" -> "Batalkan" / "close")
+        val meaningfulQueryTokens = queryTokens.filter { it !in setOf("tombol", "ikon", "icon", "button", "btn") }
+        if (meaningfulQueryTokens.isNotEmpty() && meaningfulQueryTokens.all { it in uiActionSynonyms }) {
+            return eligible.mapNotNull { n ->
+                val nodeTokens = tokenizeNormalized("${n.text} ${n.contentDescription} ${n.viewId} ${n.displayLabel}")
+                if (nodeTokens.isEmpty()) return@mapNotNull null
+                var matched = 0
+                for (qt in meaningfulQueryTokens) {
+                    val syns = uiActionSynonyms[qt].orEmpty()
+                    if (syns.any { syn -> nodeTokens.any { matchesToken(it, syn) } }) matched++
+                }
+                if (matched >= meaningfulQueryTokens.size) (n to matched) else null
+            }.sortedWith(
+                compareByDescending<Pair<UiNode, Int>> { it.second }
+                    .thenByDescending { it.first.isClickable }
+                    .thenBy { it.first.boundsPx.area }
+                    .thenBy { it.first.boundsPx.top }
+            ).map { it.first }
+        }
+
+        return emptyList()
+    }
+
+    /**
+     * Returns true when [node] is an actual editable field or an explicit clickable compose/search
+     * placeholder (and NEVER a product card or image wrapper, preventing stale-ID mis-taps during TypeText).
+     */
+    fun isComposeOrSearchPlaceholder(node: UiNode): Boolean {
+        if (node.isEditable) return true
+        if (!node.isClickable || node.isAggregatedCard) return false
+        val normalizedLabel = normalizeCaseAndSeparators("${node.text} ${node.contentDescription} ${node.displayLabel}")
+        val normalizedId = normalizeCaseAndSeparators(node.viewId)
+        return composePlaceholderTextRegex.containsMatchIn(normalizedLabel) ||
+            composePlaceholderViewIdRegex.containsMatchIn(normalizedId)
+    }
+
+    /**
+     * Finds the clickable Send/Submit/Search icon or button on the same row as the active input box,
+     * supporting normalized labels & viewIds such as `send_btn`, `btn_send`, `Kirim`, `Cari`, `Search`.
+     */
+    fun findSubmitButtonForInput(nodes: List<UiNode>, inputBoundsPx: NodeRect?): UiNode? {
+        return nodes
+            .filter { n ->
+                if (!n.isClickable || n.isEditable || n.isAggregatedCard) return@filter false
+                val sameRow = inputBoundsPx == null ||
+                    inputBoundsPx.width <= 0 ||
+                    (abs(n.boundsPx.centerY - inputBoundsPx.centerY) <= 150 &&
+                        n.boundsPx.centerX >= inputBoundsPx.left)
+                if (!sameRow) return@filter false
+                val toks = tokenizeNormalized("${n.text} ${n.contentDescription} ${n.viewId} ${n.displayLabel}")
+                toks.any { it in submitButtonTokens } ||
+                    n.displayLabel.trim().equals("go", ignoreCase = true)
+            }
+            .sortedWith(
+                compareByDescending<UiNode> {
+                    val exactLbl = nTextOrDesc(it).lowercase(Locale.ROOT)
+                    exactLbl in setOf("kirim", "send", "cari", "search")
+                }
+                    .thenByDescending { it.boundsPx.centerX }
+            )
+            .firstOrNull()
+    }
+
+    private fun nTextOrDesc(node: UiNode): String =
+        node.text.ifBlank { node.contentDescription }.trim()
+
+    /**
+     * Verifies whether [typedText] is still sitting unsent inside any editable input node in [nodes].
+     */
+    fun isTextStillPresentInInput(nodes: List<UiNode>, typedText: String): Boolean {
+        val clean = typedText.trim().replace(Regex("\\s+"), " ")
+        if (clean.isBlank()) return false
+        return nodes.any { n ->
+            if (!n.isEditable) return@any false
+            val cur = n.text.trim().replace(Regex("\\s+"), " ")
+            cur.isNotBlank() && (
+                cur.equals(clean, ignoreCase = true) ||
+                    (clean.length >= 10 && cur.contains(clean, ignoreCase = true))
+                )
+        }
+    }
+
+    /**
+     * Checks whether [candidate] could plausibly correspond to [targetText] when falling back by `som_id`.
+     * Allows unlabeled icons or matching/synonymous tokens, and rejects clear label mismatches
+     * (e.g. "Kembali" when targeting "Kirim").
+     */
+    fun isNodeCompatibleWithTarget(candidate: UiNode, targetText: String): Boolean {
+        if (targetText.isBlank()) return true
+        val candTokens = tokenizeNormalized("${candidate.text} ${candidate.contentDescription} ${candidate.viewId} ${candidate.displayLabel}")
+        if (candTokens.isEmpty() || candidate.isUnlabeled && candidate.viewId.isBlank()) return true
+        val targetTokens = tokenizeNormalized(targetText).filter { it !in genericTapStopWords || it in uiActionSynonyms }
+        if (targetTokens.isEmpty()) return true
+        return targetTokens.any { qt ->
+            val syns = uiActionSynonyms[qt] ?: setOf(qt)
+            syns.any { syn -> candTokens.any { matchesToken(it, syn) } }
+        }
     }
 
     /**
@@ -382,10 +512,14 @@ object LiveTargetLockOn {
         )
     }
 
+    private fun normalizeCaseAndSeparators(raw: String): String =
+        raw.replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+
     private fun extractDistinctiveTokens(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
-        return raw.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+        return normalizeCaseAndSeparators(raw)
             .split(Regex("\\s+"))
             .filter { tok ->
                 tok.isNotBlank() &&
@@ -397,8 +531,7 @@ object LiveTargetLockOn {
 
     private fun tokenizeNormalized(raw: String): Set<String> {
         if (raw.isBlank()) return emptySet()
-        return raw.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+        return normalizeCaseAndSeparators(raw)
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
             .toSet()

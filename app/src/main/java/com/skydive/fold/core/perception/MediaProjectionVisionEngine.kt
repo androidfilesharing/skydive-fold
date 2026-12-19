@@ -618,12 +618,13 @@ class MediaProjectionVisionEngine(private val context: Context) {
     companion object {
         private const val TAG = "SkydiveProjection"
         private const val MAX_KEYFRAMES = 8
-        private const val TARGET_LONG_EDGE = 960
+        private const val TARGET_LONG_EDGE = 1280
 
         /**
-         * Caps the LONG edge to 960px with even dimensions & exact Portrait/Landscape orientation
-         * so Z Fold 7 Cover (1080x2520 -> 410x960, 2520x1080 -> 960x410) and Unfolded Main
-         * (2184x1968 -> 960x864) use ~4x fewer vision tokens & ~3x faster cloud inference!
+         * Caps the LONG edge to 1280px with even dimensions & exact Portrait/Landscape orientation
+         * so Z Fold 7 Cover (1080x2520 -> 548x1280, 2520x1080 -> 1280x548) and Unfolded Main
+         * (2184x1968 -> 1280x1154) stay sharp enough to read chat controls and match WebRTC directly
+         * without double-downscaling!
          */
         fun computeCaptureDimensions(rawWidth: Int, rawHeight: Int): Pair<Int, Int> {
             val w = rawWidth.coerceAtLeast(320)

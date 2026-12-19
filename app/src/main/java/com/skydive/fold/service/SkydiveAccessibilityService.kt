@@ -1903,8 +1903,17 @@ class SkydiveAccessibilityService :
             }
 
             is AgentAction.TypeText -> {
-                val explicitTargetNode = action.somId?.let { id ->
+                val rawExplicit = action.somId?.let { id ->
                     snapshot.nodes.firstOrNull { it.somId == id }
+                }
+                val explicitTargetNode = rawExplicit?.takeIf {
+                    LiveTargetLockOn.isComposeOrSearchPlaceholder(it)
+                }
+                if (rawExplicit != null && explicitTargetNode == null) {
+                    Log.w(
+                        "SkydiveAgent",
+                        "TypeText ignored non-editable stale som_id=${action.somId} ('${rawExplicit.displayLabel.take(32)}')"
+                    )
                 }
 
                 // 1. Check if an editable input ALREADY has system focus AND matches explicit som_id (if provided!).
@@ -1922,10 +1931,14 @@ class SkydiveAccessibilityService :
                     }
                 }
 
-                // 2. Tap to focus when nothing matching is focused yet (prioritizing explicit som_id, then xNorm/yNorm!)
+                // 2. Tap to focus when nothing matching is focused yet (prioritizing validated editable som_id,
+                //    never tapping a random stale image/button ID!)
                 if (focused == null) {
+                    val editableNodes = snapshot.nodes.filter { it.isEditable }
                     val tapTarget = explicitTargetNode ?: if (action.xNorm == null && action.yNorm == null) {
-                        snapshot.nodes.firstOrNull { it.isEditable }
+                        editableNodes.firstOrNull { it.isFocused }
+                            ?: editableNodes.lastOrNull()
+                            ?: snapshot.nodes.firstOrNull { LiveTargetLockOn.isComposeOrSearchPlaceholder(it) }
                     } else null
                     if (tapTarget != null) {
                         performTap(tapTarget.boundsPx.centerX.toFloat(), tapTarget.boundsPx.centerY.toFloat())
@@ -2056,42 +2069,71 @@ class SkydiveAccessibilityService :
                     }
                 }
 
-                // Auto-submit fallback for apps like Tokopedia/Shopee that ignore ACTION_IME_ENTER:
-                // Use Shizuku KEYCODE_ENTER first, then scan FRESH live UI tree (not stale pre-typing snapshot!)
+                // Auto-submit fallback & real sent verification:
+                // Many apps (Shopee/WhatsApp/IG chat) ignore ACTION_IME_ENTER and need tapping `send_btn`/`Kirim`.
+                var postSubmitSnap: ScreenSnapshot? = null
                 if (finalTypedOk && action.submit && !action.clearOnly) {
                     delay(260L)
-                    val stillShowingSameInput = withContext(Dispatchers.Main) {
-                        val cur = runCatching { super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-                        val curText = cur?.text?.toString().orEmpty()
-                        cur != null && curText.equals(effectiveText, ignoreCase = true)
+                    val preSubmitCheckSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
+                    val liveFocusText = withContext(Dispatchers.Main) {
+                        runCatching {
+                            super.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.text?.toString()
+                        }.getOrNull().orEmpty()
                     }
+                    val stillShowingSameInput =
+                        LiveTargetLockOn.isTextStillPresentInInput(preSubmitCheckSnap.nodes, effectiveText) ||
+                            liveFocusText.trim().equals(effectiveText.trim(), ignoreCase = true)
+
                     if (stillShowingSameInput) {
-                        var submittedViaKey = false
-                        if (shizuku.isReady) {
-                            submittedViaKey = shizuku.keyEvent(KeyEvent.KEYCODE_ENTER, snapshot.packageName)
-                            if (submittedViaKey) delay(220L)
+                        val inputBoundsRect = typedResult.third.takeIf { !it.isEmpty }?.let { r ->
+                            NodeRect(r.left, r.top, r.right, r.bottom)
                         }
-                        val freshSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
-                        val stillUnchanged = freshSnap.nodes.any {
-                            it.isEditable && it.text.equals(effectiveText, ignoreCase = true)
+                        val submitBtn = LiveTargetLockOn.findSubmitButtonForInput(
+                            preSubmitCheckSnap.nodes,
+                            inputBoundsRect
+                        )
+                        var submitted = false
+                        if (submitBtn != null) {
+                            Log.d("SkydiveAgent", "Auto-tapping fresh adjacent submit button '${submitBtn.displayLabel}'")
+                            submitted = performTap(
+                                submitBtn.boundsPx.centerX.toFloat(),
+                                submitBtn.boundsPx.centerY.toFloat()
+                            )
+                        } else if (shizuku.isReady) {
+                            submitted = shizuku.keyEvent(KeyEvent.KEYCODE_ENTER, snapshot.packageName)
                         }
-                        if (!submittedViaKey || stillUnchanged) {
-                            val submitBtn = freshSnap.nodes.firstOrNull { n ->
-                                val lbl = n.displayLabel.lowercase().trim()
-                                val sameRow = typedResult.third.isEmpty ||
-                                    kotlin.math.abs(n.boundsPx.centerY - typedResult.third.centerY()) <= 140
-                                sameRow && n.isClickable && !n.isEditable &&
-                                    lbl in setOf("cari", "search", "go", "telusuri", "kirim", "send")
-                            }
-                            if (submitBtn != null) {
-                                Log.d("SkydiveAgent", "Auto-tapping fresh adjacent submit button '${submitBtn.displayLabel}'")
-                                performTap(submitBtn.boundsPx.centerX.toFloat(), submitBtn.boundsPx.centerY.toFloat())
-                            }
+                        if (submitted) {
+                            delay(300L)
+                            postSubmitSnap = captureSnapshot(includeScreenshot = false, forceFresh = true)
+                        } else {
+                            postSubmitSnap = preSubmitCheckSnap
                         }
+                    } else {
+                        postSubmitSnap = preSubmitCheckSnap
                     }
                 }
+
                 if (finalTypedOk) {
-                    if (action.clearOnly) "Kolom dikosongkan" else "Teks terisi"
+                    when {
+                        action.clearOnly -> "Kolom dikosongkan"
+                        action.submit -> {
+                            val checkSnap = postSubmitSnap ?: captureSnapshot(includeScreenshot = false, forceFresh = true)
+                            val stillUnsent = LiveTargetLockOn.isTextStillPresentInInput(checkSnap.nodes, effectiveText)
+                            if (!stillUnsent) {
+                                "TEKS_TERKIRIM: Teks sudah diisi dan terkirim (kolom input sudah kosong)."
+                            } else {
+                                val inputBoundsRect = typedResult.third.takeIf { !it.isEmpty }?.let { r ->
+                                    NodeRect(r.left, r.top, r.right, r.bottom)
+                                }
+                                val sendHint = LiveTargetLockOn.findSubmitButtonForInput(checkSnap.nodes, inputBoundsRect)
+                                val hintStr = sendHint?.let {
+                                    " Tombol kirim terlihat: [${it.somId}] \"${it.displayLabel}\" @(${it.boundsNorm.centerX},${it.boundsNorm.centerY})."
+                                }.orEmpty()
+                                "TEKS_TERISI_BELUM_TERKIRIM: Teks sudah tertulis di kolom input, tetapi BELUM terkirim (masih berada di kotak ketik).$hintStr Segera ketuk tombol kirim — JANGAN bilang sudah terkirim!"
+                            }
+                        }
+                        else -> "Teks terisi di kolom input (belum dikirim)."
+                    }
                 } else {
                     "Kolom input tidak ditemukan"
                 }

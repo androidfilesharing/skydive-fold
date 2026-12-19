@@ -366,7 +366,7 @@ class GeminiWebRtcTransport(
             runCatching {
                 val p = sender.parameters
                 p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                p.encodings.forEach { it.maxBitrateBps = 950_000 }
+                p.encodings.forEach { it.maxBitrateBps = 1_800_000 }
                 sender.setParameters(p)
             }
 
@@ -771,7 +771,7 @@ class GeminiWebRtcTransport(
         videoPushJob = frameScope.launch {
             while (isActive && !closed) {
                 pushSingleVideoFrameLocked()
-                delay(950L) // ~1.05 FPS matches Gemini Live native video cadence with low battery/CPU!
+                delay(650L) // ~1.5 FPS keeps live screen motion & chat transitions responsive!
             }
         }
     }
@@ -795,7 +795,7 @@ class GeminiWebRtcTransport(
 
     private fun pushBitmapFrame(source: Bitmap, frameNum: Int) {
         val observer = videoSource?.capturerObserver ?: return
-        val maxEdge = 800
+        val maxEdge = 1280
         val longEdge = max(source.width, source.height)
         val scaled = if (longEdge > maxEdge) {
             val ratio = maxEdge.toFloat() / longEdge.toFloat()
@@ -829,12 +829,16 @@ class GeminiWebRtcTransport(
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val i420 = JavaI420Buffer.allocate(w, h)
-        val yBuf = i420.dataY
-        val uBuf = i420.dataU
-        val vBuf = i420.dataV
+        val yBuf = i420.dataY.duplicate()
+        val uBuf = i420.dataU.duplicate()
+        val vBuf = i420.dataV.duplicate()
         val yStride = i420.strideY
         val uStride = i420.strideU
         val vStride = i420.strideV
+        val uvWidth = (w + 1) / 2
+        val yRowBytes = ByteArray(w)
+        val uRowBytes = ByteArray(uvWidth)
+        val vRowBytes = ByteArray(uvWidth)
 
         for (row in 0 until h) {
             val yRow = row * yStride
@@ -848,14 +852,22 @@ class GeminiWebRtcTransport(
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
-                yBuf.put(yRow + col, y.coerceIn(0, 255).toByte())
+                yRowBytes[col] = y.coerceIn(0, 255).toByte()
                 if (writeUvRow && (col and 1) == 0) {
                     val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
                     val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
                     val uvCol = col shr 1
-                    uBuf.put(uvRow + uvCol, u.coerceIn(0, 255).toByte())
-                    vBuf.put(vvRow + uvCol, v.coerceIn(0, 255).toByte())
+                    uRowBytes[uvCol] = u.coerceIn(0, 255).toByte()
+                    vRowBytes[uvCol] = v.coerceIn(0, 255).toByte()
                 }
+            }
+            yBuf.position(yRow)
+            yBuf.put(yRowBytes, 0, w)
+            if (writeUvRow) {
+                uBuf.position(uvRow)
+                uBuf.put(uRowBytes, 0, uvWidth)
+                vBuf.position(vvRow)
+                vBuf.put(vRowBytes, 0, uvWidth)
             }
         }
         return i420

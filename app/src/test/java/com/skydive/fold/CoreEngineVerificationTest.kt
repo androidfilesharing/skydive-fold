@@ -14,8 +14,10 @@ import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.ThreeTierMemoryManager
 import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.RawAccessibilityElement
+import com.skydive.fold.core.perception.UiNode
 import com.skydive.fold.core.perception.UiTreePruner
 import com.skydive.fold.core.routing.AgentOrchestrator
+import com.skydive.fold.core.routing.LiveTargetLockOn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -426,5 +428,87 @@ class CoreEngineVerificationTest {
         val cachedInspect = tracker.checkAndRecord("inspect_screen", pkg, nowMs = 8200L)
         assertFalse(cachedInspect.allowed)
         assertEquals("INSPECT_CACHED", cachedInspect.blockReason)
+    }
+
+    @Test
+    fun liveTargetLockOnResolvesSendBtnSynonymsAndGuardsStaleInputTargets() {
+        val backBtn = UiNode(
+            somId = 2,
+            contentDescription = "Kembali",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(20, 90, 120, 190),
+            boundsNorm = NodeRect(18, 35, 111, 75)
+        )
+        val productImageCard = UiNode(
+            somId = 62,
+            text = "Iphone 17 Air · Bandingkan",
+            role = "Image",
+            isClickable = true,
+            isAggregatedCard = true,
+            boundsPx = NodeRect(40, 400, 500, 900),
+            boundsNorm = NodeRect(37, 158, 463, 357)
+        )
+        val composePlaceholder = UiNode(
+            somId = 57,
+            text = "Ketik pesan...",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(120, 2260, 820, 2380),
+            boundsNorm = NodeRect(111, 896, 759, 944)
+        )
+        val editBox = UiNode(
+            somId = 58,
+            text = "Apakah sinyalnya aman?",
+            role = "Input",
+            isClickable = true,
+            isEditable = true,
+            isFocused = true,
+            boundsPx = NodeRect(120, 2260, 820, 2380),
+            boundsNorm = NodeRect(111, 896, 759, 944)
+        )
+        val sendBtn = UiNode(
+            somId = 49,
+            viewId = "send_btn",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(860, 2260, 1020, 2380),
+            boundsNorm = NodeRect(796, 896, 944, 944)
+        )
+        val chatCtaBtn = UiNode(
+            somId = 60,
+            viewId = "buttonProductChatNow",
+            role = "Button",
+            isClickable = true,
+            boundsPx = NodeRect(40, 2260, 260, 2380),
+            boundsNorm = NodeRect(37, 896, 240, 944)
+        )
+
+        val nodes = listOf(backBtn, productImageCard, composePlaceholder, editBox, sendBtn, chatCtaBtn)
+
+        // 1. "Kirim" must find "send_btn" via bilingual synonym + snake_case split
+        val sendMatches = LiveTargetLockOn.findBestMatches(nodes, "Kirim")
+        assertTrue(sendMatches.isNotEmpty())
+        assertEquals(49, sendMatches.first().somId)
+
+        // 2. Stale som_id=2 ("Kembali") must NEVER be accepted as compatible with target "Kirim"
+        assertFalse(LiveTargetLockOn.isNodeCompatibleWithTarget(backBtn, "Kirim"))
+        assertTrue(LiveTargetLockOn.isNodeCompatibleWithTarget(sendBtn, "Kirim"))
+
+        // 3. Stale TypeText som_id=62 (product image) or "buttonProductChatNow" must NOT pass placeholder check
+        assertFalse(LiveTargetLockOn.isComposeOrSearchPlaceholder(productImageCard))
+        assertFalse(LiveTargetLockOn.isComposeOrSearchPlaceholder(chatCtaBtn))
+        assertTrue(LiveTargetLockOn.isComposeOrSearchPlaceholder(editBox))
+        assertTrue(LiveTargetLockOn.isComposeOrSearchPlaceholder(composePlaceholder))
+
+        // 4. Same-row submit button detection finds "send_btn" even with underscore viewId
+        val foundSubmit = LiveTargetLockOn.findSubmitButtonForInput(nodes, editBox.boundsPx)
+        assertNotNull(foundSubmit)
+        assertEquals(49, foundSubmit!!.somId)
+
+        // 5. Text-still-unsent check accurately distinguishes unsent vs sent state
+        assertTrue(LiveTargetLockOn.isTextStillPresentInInput(nodes, "Apakah sinyalnya aman?"))
+        val clearedEditBox = editBox.copy(text = "")
+        assertFalse(LiveTargetLockOn.isTextStillPresentInInput(listOf(clearedEditBox, sendBtn), "Apakah sinyalnya aman?"))
     }
 }
