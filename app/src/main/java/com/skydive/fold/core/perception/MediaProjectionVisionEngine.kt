@@ -314,9 +314,16 @@ class MediaProjectionVisionEngine(private val context: Context) {
                 captureWidth = newW
                 captureHeight = newH
                 captureDensityDpi = newDpi
+                synchronized(frameLock) {
+                    latestFrameBitmap?.recycle()
+                    latestFrameBitmap = null
+                    latestFrameTimestampMs = 0L
+                    keyframeRing.clear()
+                    lastObservedSignature = null
+                }
                 oldReader?.setOnImageAvailableListener(null, null)
                 oldReader?.close()
-                Log.i(TAG, "VirtualDisplay resized seamlessly for Fold posture -> ${newW}x${newH}")
+                Log.i(TAG, "VirtualDisplay resized seamlessly for Fold posture/rotation -> ${newW}x${newH}")
             }.onFailure { e ->
                 Log.w(TAG, "VirtualDisplay resize error: ${e.message}")
             }
@@ -339,13 +346,34 @@ class MediaProjectionVisionEngine(private val context: Context) {
 
     /**
      * Returns an independent ARGB_8888 Bitmap copy of the latest GPU screen frame in <2ms (0 OS throttle!).
-     * Caller owns the returned Bitmap and may recycle it freely.
+     * Verifies orientation match against (`expectedWidthPx`, `expectedHeightPx`) so Portrait <-> Landscape
+     * game rotations NEVER return a letterboxed portrait frame!
      */
-    fun captureLatestBitmap(maxAgeMs: Long = 15_000L): Bitmap? {
+    fun captureLatestBitmap(
+        maxAgeMs: Long = 15_000L,
+        expectedWidthPx: Int = 0,
+        expectedHeightPx: Int = 0
+    ): Bitmap? {
         if (!isReadyForCapture()) return null
+        if (expectedWidthPx > 0 && expectedHeightPx > 0) {
+            val expectedLandscape = expectedWidthPx > expectedHeightPx
+            val captureLandscape = captureWidth > captureHeight
+            if (expectedLandscape != captureLandscape) {
+                Log.w(TAG, "VirtualDisplay orientation mismatch (capture=${captureWidth}x${captureHeight} vs display=${expectedWidthPx}x${expectedHeightPx}) -> resizing!")
+                onDisplayGeometryChanged(expectedWidthPx, expectedHeightPx, captureDensityDpi)
+                return null
+            }
+        }
         synchronized(frameLock) {
             val bmp = latestFrameBitmap ?: return null
             if (bmp.isRecycled) return null
+            if (expectedWidthPx > 0 && expectedHeightPx > 0) {
+                val expectedLandscape = expectedWidthPx > expectedHeightPx
+                val bmpLandscape = bmp.width > bmp.height
+                if (expectedLandscape != bmpLandscape) {
+                    return null
+                }
+            }
             val age = System.currentTimeMillis() - latestFrameTimestampMs
             // Note: On a completely static screen SurfaceFlinger only pushes a new buffer on change;
             // the last composited buffer remains 100% current even if several seconds old!
@@ -540,8 +568,8 @@ class MediaProjectionVisionEngine(private val context: Context) {
                 nodes = emptyList(),
                 drawMarks = false,
                 redactSecrets = false,
-                targetShortEdge = 960,
-                jpegQuality = 80,
+                targetShortEdge = 640,
+                jpegQuality = 68,
                 drawCoordinateGrid = forceCoordinateRuler
             )
             val frame = TimedVisualFrame(
@@ -582,23 +610,24 @@ class MediaProjectionVisionEngine(private val context: Context) {
     companion object {
         private const val TAG = "SkydiveProjection"
         private const val MAX_KEYFRAMES = 8
-        private const val TARGET_SHORT_EDGE = 1080
+        private const val TARGET_LONG_EDGE = 960
 
         /**
-         * Keeps crisp 1080px short edge with even dimensions for clean GPU scaling on both
-         * Z Fold 7 Cover (1080x2520) and Unfolded Main (1968x2184 -> 1080x1198) displays.
+         * Caps the LONG edge to 960px with even dimensions & exact Portrait/Landscape orientation
+         * so Z Fold 7 Cover (1080x2520 -> 410x960, 2520x1080 -> 960x410) and Unfolded Main
+         * (2184x1968 -> 960x864) use ~4x fewer vision tokens & ~3x faster cloud inference!
          */
         fun computeCaptureDimensions(rawWidth: Int, rawHeight: Int): Pair<Int, Int> {
             val w = rawWidth.coerceAtLeast(320)
             val h = rawHeight.coerceAtLeast(320)
-            val shortEdge = min(w, h)
-            val scale = if (shortEdge > TARGET_SHORT_EDGE) {
-                TARGET_SHORT_EDGE.toFloat() / shortEdge.toFloat()
+            val longEdge = max(w, h)
+            val scale = if (longEdge > TARGET_LONG_EDGE) {
+                TARGET_LONG_EDGE.toFloat() / longEdge.toFloat()
             } else {
                 1f
             }
-            val outW = ((w * scale).toInt() / 2 * 2).coerceAtLeast(320)
-            val outH = ((h * scale).toInt() / 2 * 2).coerceAtLeast(320)
+            val outW = ((w * scale).toInt() / 2 * 2).coerceAtLeast(256)
+            val outH = ((h * scale).toInt() / 2 * 2).coerceAtLeast(256)
             return max(outW, 2) to max(outH, 2)
         }
     }

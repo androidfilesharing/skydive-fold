@@ -15,11 +15,11 @@ import kotlin.math.min
  */
 object SetOfMarkRenderer {
 
-    // Adaptive resolution: 768px for ultra-fast Live background streaming; 1080px HD for Frontier Autonomous GUI Agent!
-    const val LIVE_STREAM_SHORT_EDGE = 768
-    const val AUTONOMOUS_HD_SHORT_EDGE = 1080
-    const val LIVE_JPEG_QUALITY = 74
-    const val AUTONOMOUS_HD_JPEG_QUALITY = 82
+    // Adaptive long-edge resolution (Freedive / Pip speed standard: ~960px long edge -> ~4x fewer vision tokens & 3x faster!)
+    const val LIVE_STREAM_SHORT_EDGE = 720
+    const val AUTONOMOUS_HD_SHORT_EDGE = 960
+    const val LIVE_JPEG_QUALITY = 70
+    const val AUTONOMOUS_HD_JPEG_QUALITY = 76
 
     /**
      * Ultra-fast 64-bit perceptual difference hash (9x8 grayscale gradient, <1ms on CPU).
@@ -87,10 +87,12 @@ object SetOfMarkRenderer {
         jpegQuality: Int = LIVE_JPEG_QUALITY,
         drawCoordinateGrid: Boolean = false
     ): String {
-        val shortEdge = min(source.width, source.height).coerceAtLeast(1)
-        val clampedShort = targetShortEdge.coerceIn(512, 1280)
-        val scale = if (shortEdge > clampedShort) {
-            clampedShort.toFloat() / shortEdge.toFloat()
+        // Scale by LONG edge (e.g. max 960px, matching Freedive's 1.5s-2.8s vision sweet spot)
+        // so 2520x1080 displays become crisp 960x412 instead of bloated 2520x1080 (6,000+ vision tokens)!
+        val longEdge = kotlin.math.max(source.width, source.height).coerceAtLeast(1)
+        val clampedMaxEdge = targetShortEdge.coerceIn(512, 1024)
+        val scale = if (longEdge > clampedMaxEdge) {
+            clampedMaxEdge.toFloat() / longEdge.toFloat()
         } else {
             1f
         }

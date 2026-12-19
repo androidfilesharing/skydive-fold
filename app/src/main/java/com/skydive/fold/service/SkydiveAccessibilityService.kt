@@ -414,6 +414,8 @@ class SkydiveAccessibilityService :
     }
 
     private fun refreshDisplayMetrics() {
+        // Refresh display metrics from LIVE display rotation (handles Portrait <-> Landscape game rotations
+        // even if AccessibilityService.onConfigurationChanged hasn't fired yet!)
         runCatching {
             val ctx = overlayWindowContext ?: this
             val wm = overlayWindowManager ?: ctx.getSystemService(WindowManager::class.java)
@@ -429,6 +431,12 @@ class SkydiveAccessibilityService :
                 widthPx = bounds.width(),
                 heightPx = bounds.height(),
                 densityDpi = dpi
+            )
+            // Keep MediaProjection VirtualDisplay orientation strictly synchronized with live display!
+            SkydiveApp.instance.mediaProjectionEngine.onDisplayGeometryChanged(
+                bounds.width(),
+                bounds.height(),
+                dpi
             )
         }
     }
@@ -1268,9 +1276,12 @@ class SkydiveAccessibilityService :
         var softBitmap: Bitmap? = null
         var failedSecure = false
 
-        // Path 0: MediaProjection 30 FPS GPU VirtualDisplay (<2ms, ZERO OS throttle, zero root/Shizuku needed!)
+        // Path 0: MediaProjection 30 FPS GPU VirtualDisplay (<2ms, ZERO OS throttle, orientation-verified!)
         if (cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) {
-            softBitmap = projection.captureLatestBitmap()
+            softBitmap = projection.captureLatestBitmap(
+                expectedWidthPx = screenWidthPx,
+                expectedHeightPx = screenHeightPx
+            )
             if (softBitmap != null) {
                 lastScreenshotTimestampMs = System.currentTimeMillis()
             }

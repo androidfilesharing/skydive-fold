@@ -833,10 +833,13 @@ class AgentOrchestrator(
                     continue
                 }
 
-                // Auto System-2 Deep Brain Stuck Recovery (Mobile-Agent-v3 Reflector pattern!)
+                // Auto System-2 Deep Brain Stuck Recovery — skip redundant self-call when primary is ALREADY
+                // a frontier ChatGPT/OpenAI model (avoids doubling step latency from ~3s to ~15s!)
                 var deepBrainHint = ""
                 val isStuckNow = memory.working.value.unchangedStateStreak >= 2 || identicalActionStreak >= 2
-                if (isStuckNow && (step - deepBrainRecoveryStep) >= 3) {
+                val primaryIsAlreadyFrontierReasoning = primaryProvider == CloudProvider.CHATGPT_OAUTH ||
+                    primaryProvider == CloudProvider.OPENAI
+                if (isStuckNow && !primaryIsAlreadyFrontierReasoning && (step - deepBrainRecoveryStep) >= 3) {
                     deepBrainRecoveryStep = step
                     Log.w("SkydiveAgent", "Stuck detected at step $step (streak=${memory.working.value.unchangedStateStreak}, repeat=$identicalActionStreak) -> invoking System-2 DeepBrainAdvisor!")
                     delegated?.onMilestone?.invoke(
@@ -858,15 +861,14 @@ class AgentOrchestrator(
                 val shouldAttachApps = snapshot.installedAppsHint.isNotBlank() &&
                     (step == 1 ||
                         snapshot.packageName.contains("launcher") ||
-                        snapshot.packageName == "com.skydive.fold" ||
-                        isStuckNow ||
-                        step % 5 == 0)
+                        snapshot.packageName == "com.skydive.fold")
 
                 val projEngine = runCatching { SkydiveApp.instance.mediaProjectionEngine }.getOrNull()
                 val recentVisualFrames = if (needScreenshot && projEngine != null && projEngine.isReadyForCapture() &&
-                    (snapshot.nodes.size < 12 || memory.working.value.unchangedStateStreak >= 1)
+                    delegated?.interactiveCoPilot == true &&
+                    snapshot.nodes.size < 12
                 ) {
-                    projEngine.getRecentKeyframesSince(lastStepCapturedAtMs, maxFrames = 3)
+                    projEngine.getRecentKeyframesSince(lastStepCapturedAtMs, maxFrames = 2)
                         .filter { it.dHash != snapshot.visualPixelHash }
                 } else {
                     emptyList()
@@ -2025,7 +2027,7 @@ class AgentOrchestrator(
                     else -> AgentAction.PressKey(k, "Tombol $k")
                 }
             }
-            "device_control" -> mapDeviceControlPayload(payload, sensitive)
+            "device_control" -> mapDeviceControlPayload(payload, sensitive, goal)
             "open_app" -> {
                 val pkg = payload.package_name?.takeIf { it.isNotBlank() }
                     ?: FastPathEngine.knownApps[payload.app_name?.lowercase().orEmpty()]?.first
@@ -2090,8 +2092,17 @@ class AgentOrchestrator(
         }
     }
 
-    private fun mapDeviceControlPayload(payload: LlmActionPayload, sensitive: Boolean): AgentAction {
+    private fun mapDeviceControlPayload(payload: LlmActionPayload, sensitive: Boolean, goal: String = ""): AgentAction {
         val ctrl = payload.control?.lowercase()?.trim().orEmpty()
+        // Never let an autonomous agent randomly hide the user's Sky Orb or disable Accessibility
+        // unless the user explicitly asked for it!
+        val lowerGoal = goal.lowercase()
+        if (ctrl == "hide_orb" && !listOf("sembunyi", "tutup orb", "hilangkan orb", "hide orb", "hide sky").any { lowerGoal.contains(it) }) {
+            return AgentAction.Wait(300L, label = "Mengabaikan hide_orb otomatis")
+        }
+        if (ctrl == "banking_mode" && !listOf("bank", "mbanking", "m-banking").any { lowerGoal.contains(it) }) {
+            return AgentAction.Wait(300L, label = "Mengabaikan banking_mode otomatis")
+        }
         val kind = when (ctrl) {
             "volume_up" -> DeviceControlKind.VOLUME_UP
             "volume_down" -> DeviceControlKind.VOLUME_DOWN

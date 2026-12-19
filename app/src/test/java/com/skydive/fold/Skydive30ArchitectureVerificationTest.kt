@@ -196,15 +196,20 @@ class Skydive30ArchitectureVerificationTest {
 
     @Test
     fun `MediaProjection 30 FPS dimensions and 12x12 spatial motion detector catch localized visual changes`() {
-        // Z Fold 7 Cover screen (1080x2520) -> preserves 1080x2520 even dimensions
-        val coverDims = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(1080, 2520)
-        assertEquals(1080, coverDims.first)
-        assertEquals(2520, coverDims.second)
+        // Z Fold 7 Cover Portrait (1080x2520) -> 960px long edge (410x960), preserves portrait!
+        val coverPortrait = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(1080, 2520)
+        assertTrue(coverPortrait.second > coverPortrait.first)
+        assertEquals(960, coverPortrait.second)
 
-        // Z Fold 7 Unfolded 8.0" landscape screen (2184x1968) -> preserves landscape 1198x1080 (never portrait!)
+        // Z Fold 7 Cover Landscape game (2520x1080) -> 960px long edge (960x410), preserves landscape!
+        val coverLandscape = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(2520, 1080)
+        assertTrue(coverLandscape.first > coverLandscape.second)
+        assertEquals(960, coverLandscape.first)
+
+        // Z Fold 7 Unfolded 8.0" landscape screen (2184x1968) -> preserves landscape 960x864!
         val unfoldedLandscape = com.skydive.fold.core.perception.MediaProjectionVisionEngine.computeCaptureDimensions(2184, 1968)
         assertTrue("Unfolded 2184x1968 must preserve width > height!", unfoldedLandscape.first > unfoldedLandscape.second)
-        assertEquals(1080, unfoldedLandscape.second)
+        assertEquals(960, unfoldedLandscape.first)
 
         // 12x12 (144-cell) Spatial Luminance Signature:
         // Static screen -> hasMeaningfulChange == false
