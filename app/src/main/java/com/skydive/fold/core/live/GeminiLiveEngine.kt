@@ -316,8 +316,10 @@ class GeminiLiveEngine(
         }
 
         val proj = SkydiveApp.instance.mediaProjectionEngine
-        // 1. Need MediaProjection consent? Skip consent popup on hands-free "Halo Sky" voice summon so it's 100% touch-free!
-        if (!skipProjectionPrompt && cfg.enableMediaProjectionVision && !proj.isActive.value && !proj.sessionDeclinedByUser) {
+        // Reset previous session's decline flag whenever the user starts a fresh session (Orb or Halo Sky)
+        proj.sessionDeclinedByUser = false
+        // 1. Need MediaProjection consent? Launch translucent consent activity from BAL-exempt AccessibilityService!
+        if (!skipProjectionPrompt && cfg.enableMediaProjectionVision && !proj.isActive.value) {
             val launched = MediaProjectionPermissionActivity.launchFromAnywhere(
                 preferredContext = launcherContext,
                 startLiveAfter = true,
@@ -580,6 +582,8 @@ class GeminiLiveEngine(
             )?.let { return it }
         }
         val b = bridge ?: return null
+        // Ultra-fast direct raw bitmap path (skips UI tree scan & Base64 JPEG encode/decode!)
+        runCatching { b.captureRawLiveBitmap() }.getOrNull()?.let { return it }
         val snap = runCatching {
             b.captureSnapshot(includeScreenshot = true, forceFresh = false, drawMarks = false, highRes = false)
         }.getOrNull() ?: return null

@@ -47,18 +47,20 @@ fun triggerSkydiveSummon(initialCommand: String? = null, handsFreeWakeWord: Bool
     }
 
     app.voiceController.stopHandsFree()
-    if (app.configStore.config.value.hasGeminiLiveReady) {
+    val cfg = app.configStore.config.value
+    val skipProjection = handsFreeWakeWord && !cfg.requireProjectionOnWakeWord
+    if (cfg.hasGeminiLiveReady) {
         live.toggleLiveSession(
             launcherContext = SkydiveAccessibilityService.instance ?: app,
             initialPrompt = cleanCmd.ifBlank { null },
-            skipProjectionPrompt = handsFreeWakeWord
+            skipProjectionPrompt = skipProjection
         )
     } else if (cleanCmd.isNotBlank()) {
         app.orchestrator.submitCommand(cleanCmd)
     } else {
         live.toggleLiveSession(
             launcherContext = SkydiveAccessibilityService.instance ?: app,
-            skipProjectionPrompt = handsFreeWakeWord
+            skipProjectionPrompt = skipProjection
         )
     }
 }

@@ -307,13 +307,25 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
                 title = "Wake Word Offline \"Halo Sky\"",
-                subtitle = "Ucapkan \"Halo Sky\" / \"Hey Sky\" kapan saja — 100% hands-free tanpa popup & tanpa pause video",
+                subtitle = "Ucapkan \"Halo Sky\" / \"Hey Sky\" kapan saja — tanpa mengganggu pemutar video",
                 checked = config.enableWakeWord,
                 onCheckedChange = { enabled ->
                     store.update { it.copy(enableWakeWord = enabled) }
                     if (enabled) WakeWordForegroundService.start(ctx) else WakeWordForegroundService.stop(ctx)
                 }
             )
+
+            if (config.enableWakeWord) {
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingToggleRow(
+                    title = "Minta Perekaman Layar Saat \"Halo Sky\"",
+                    subtitle = "Performa maksimal <2 ms 800px lewat MediaProjection (matikan untuk 100% tanpa sentuh)",
+                    checked = config.requireProjectionOnWakeWord,
+                    onCheckedChange = { enabled ->
+                        store.update { it.copy(requireProjectionOnWakeWord = enabled) }
+                    }
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(

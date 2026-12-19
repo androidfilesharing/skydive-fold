@@ -34,6 +34,9 @@ interface DeviceExecutorBridge {
         highRes: Boolean = false
     ): ScreenSnapshot
 
+    /** Lightweight raw screen bitmap without UI tree traversal or Base64 JPEG roundtrip. */
+    suspend fun captureRawLiveBitmap(): android.graphics.Bitmap? = null
+
     suspend fun executeAction(action: AgentAction, snapshot: ScreenSnapshot): String
     fun showTapIndicator(xNorm: Int, yNorm: Int)
     fun speakIfEnabled(text: String)

@@ -27,6 +27,7 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.skydive.fold.MainActivity
+import com.skydive.fold.MediaProjectionPermissionActivity
 import com.skydive.fold.R
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.routing.AgentPhase
@@ -129,25 +130,27 @@ class WakeWordForegroundService : Service() {
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // Yield mic immediately whenever Gemini Live, Classic Hands-Free, or an agent action is active
+        // Yield mic immediately whenever Gemini Live, consent dialog, Classic Hands-Free, or an agent action is active
         serviceScope.launch {
             val app = SkydiveApp.instance
             combine(
                 app.liveEngine.state,
                 app.voiceController.handsFreeEnabled,
-                app.orchestrator.uiState
-            ) { live, handsFree, ui ->
+                app.orchestrator.uiState,
+                MediaProjectionPermissionActivity.isAwaitingConsent
+            ) { live, handsFree, ui, awaitingConsent ->
                 live.isActive ||
+                    awaitingConsent ||
                     handsFree ||
                     ui.phase == AgentPhase.THINKING ||
                     ui.phase == AgentPhase.ACTING
             }.distinctUntilChanged().collect { busy ->
                 isBusyWithAgent = busy
                 if (busy) {
-                    Log.d(TAG, "Agent/Live busy -> pausing offline KWS mic")
+                    Log.d(TAG, "Agent/Live/Consent busy -> pausing offline KWS mic")
                     pauseListeningNow()
                 } else if (shouldListenNow()) {
-                    Log.d(TAG, "Agent idle -> re-arming offline 'Hey Sky' KWS standby")
+                    Log.d(TAG, "Agent idle -> re-arming offline 'Halo Sky' KWS standby")
                     scheduleStart(450L)
                 }
             }
@@ -211,6 +214,7 @@ class WakeWordForegroundService : Service() {
         return _isRunning.value &&
             isScreenInteractive &&
             !isBusyWithAgent &&
+            !MediaProjectionPermissionActivity.isAwaitingConsent.value &&
             SkydiveApp.instance.configStore.config.value.enableWakeWord
     }
 
@@ -258,10 +262,10 @@ class WakeWordForegroundService : Service() {
         }
         // Safety recovery: if summon couldn't activate Live/Agent (e.g., Accessibility paused), re-arm KWS!
         mainHandler.postDelayed({
-            if (shouldListenNow()) {
+            if (shouldListenNow() && !MediaProjectionPermissionActivity.isAwaitingConsent.value) {
                 scheduleStart(150L)
             }
-        }, 2500L)
+        }, 3500L)
     }
 
     /**

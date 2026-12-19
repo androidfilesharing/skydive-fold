@@ -1233,12 +1233,91 @@ class SkydiveAccessibilityService :
         val cfg = SkydiveApp.instance.configStore.config.value
         val projection = SkydiveApp.instance.mediaProjectionEngine
         val shizuku = SkydiveApp.instance.shizukuBridge
+        val needsSlowFallback = !(cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) &&
+            !(shizuku.isReady && !isBankingPkg)
+        if (needsSlowFallback && !forceFresh && drawMarks && !highRes &&
+            (System.currentTimeMillis() - lastScreenshotTimestampMs) < 1050L
+        ) {
+            cachedScreenshotTriple?.let { return@withLock it }
+        }
+
+        val (softBitmap, failedSecure) = acquireRawScreenBitmapLocked(
+            activePackage = activePackage,
+            primaryWindowId = primaryWindowId,
+            primaryWindowBounds = primaryWindowBounds,
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx
+        )
+        val bitmap = softBitmap ?: return@withLock Triple(null, failedSecure, "")
+
+        // Heavy perceptual hash, Privacy Shield redaction, SoM/grid drawing, and JPEG encoding off Main Thread!
+        return@withLock withContext(Dispatchers.Default) {
+            try {
+                val isSecure = SetOfMarkRenderer.isLikelyFlagSecureFrame(bitmap)
+                val dHash = if (isSecure) "" else SetOfMarkRenderer.computePerceptualDHash(bitmap)
+                val encoded = if (isSecure) {
+                    null
+                } else {
+                    val redact = SkydiveApp.instance.configStore.config.value.enablePrivacyRedaction
+                    val shortEdge = if (highRes) {
+                        SetOfMarkRenderer.AUTONOMOUS_HD_SHORT_EDGE
+                    } else {
+                        SetOfMarkRenderer.LIVE_STREAM_SHORT_EDGE
+                    }
+                    val quality = if (highRes) {
+                        SetOfMarkRenderer.AUTONOMOUS_HD_JPEG_QUALITY
+                    } else {
+                        SetOfMarkRenderer.LIVE_JPEG_QUALITY
+                    }
+                    SetOfMarkRenderer.renderAnnotatedBase64(
+                        source = bitmap,
+                        nodes = nodes,
+                        drawMarks = drawMarks,
+                        redactSecrets = redact,
+                        extraSensitiveRects = extraSensitiveRects,
+                        targetShortEdge = shortEdge,
+                        jpegQuality = quality,
+                        drawCoordinateGrid = !drawMarks || nodes.size < 8
+                    )
+                }
+                val result = Triple(encoded, isSecure, dHash)
+                if (drawMarks && !highRes) {
+                    cachedScreenshotTriple = result
+                }
+                result
+            } catch (t: Throwable) {
+                Log.e("SkydiveVision", "Render SoM error: ${t.message}")
+                Triple(null, false, "")
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    /**
+     * Acquires a raw ARGB_8888 Bitmap using the fastest safe capture tier (MediaProjection <2ms ->
+     * Shizuku screencap -> Android 14+ takeScreenshotOfWindow -> Accessibility takeScreenshot).
+     * Must be called while holding [screenshotMutex] (or via [captureRawLiveBitmap]).
+     */
+    private suspend fun acquireRawScreenBitmapLocked(
+        activePackage: String,
+        primaryWindowId: Int,
+        primaryWindowBounds: Rect?,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): Pair<Bitmap?, Boolean> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to false
+
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePackage)
+        val cfg = SkydiveApp.instance.configStore.config.value
+        val projection = SkydiveApp.instance.mediaProjectionEngine
+        val shizuku = SkydiveApp.instance.shizukuBridge
         val shizukuReady = shizuku.isReady && !isBankingPkg
 
         var softBitmap: Bitmap? = null
         var failedSecure = false
 
-        // Path 0: MediaProjection 30 FPS GPU VirtualDisplay (<2ms, ZERO OS throttle, orientation-verified!)
+        // Path 0: MediaProjection GPU VirtualDisplay (<2ms, ZERO OS throttle, orientation-verified!)
         if (cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) {
             softBitmap = projection.captureLatestBitmap(
                 expectedWidthPx = screenWidthPx,
@@ -1246,20 +1325,20 @@ class SkydiveAccessibilityService :
             )
             if (softBitmap != null) {
                 lastScreenshotTimestampMs = System.currentTimeMillis()
+                return softBitmap to false
             }
         }
 
         // Path 1: Shizuku Privileged Turbo `screencap -p` (ZERO 1-second Android A11y throttle!)
-        if (softBitmap == null && shizukuReady) {
+        if (shizukuReady) {
             softBitmap = shizuku.captureScreenBitmap(activePackage)
             if (softBitmap != null) {
                 lastScreenshotTimestampMs = System.currentTimeMillis()
+                return softBitmap to false
             }
         }
 
         // Path 2A (Android 14+ / API 34+ Freedive Window Capture):
-        // Captures ONLY the target app's surface buffer — physically excluding Sky's Orb, Floating Pill,
-        // Status Bar notifications, and Keyboard at the Android OS compositor level!
         val canUseWindowOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             cfg.enableWindowOnlyScreenshot &&
             primaryWindowId >= 0 &&
@@ -1268,91 +1347,79 @@ class SkydiveAccessibilityService :
                     primaryWindowBounds.width() >= screenWidthPx * 0.78f &&
                     primaryWindowBounds.height() >= screenHeightPx * 0.65f))
 
-        if (softBitmap == null) {
-            val now = System.currentTimeMillis()
-            val elapsedSinceLast = now - lastScreenshotTimestampMs
-            if (elapsedSinceLast < 1050L) {
-                if (!forceFresh && drawMarks && !highRes) {
-                    cachedScreenshotTriple?.let { return@withLock it }
-                }
-                delay(1050L - elapsedSinceLast)
-            }
+        val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotTimestampMs
+        if (elapsedSinceLast < 1050L) {
+            delay(1050L - elapsedSinceLast)
+        }
 
-            if (canUseWindowOnly) {
-                val winDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
-                lastScreenshotTimestampMs = System.currentTimeMillis()
-                runCatching {
-                    takeScreenshotOfWindow(
-                        primaryWindowId,
-                        screenshotExecutor,
-                        object : TakeScreenshotCallback {
-                            override fun onSuccess(screenshot: ScreenshotResult) {
-                                val buffer = screenshot.hardwareBuffer
-                                try {
-                                    val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                                    if (hwBitmap == null) {
-                                        winDeferred.complete(null to false)
-                                        return
-                                    }
-                                    val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                    hwBitmap.recycle()
-                                    val aligned = if (swBitmap != null &&
-                                        screenWidthPx > 0 && screenHeightPx > 0 &&
-                                        (swBitmap.width != screenWidthPx || swBitmap.height != screenHeightPx) &&
-                                        primaryWindowBounds != null
-                                    ) {
-                                        val full = Bitmap.createBitmap(screenWidthPx, screenHeightPx, Bitmap.Config.ARGB_8888)
-                                        android.graphics.Canvas(full).apply {
-                                            drawColor(android.graphics.Color.BLACK)
-                                            drawBitmap(swBitmap, primaryWindowBounds.left.toFloat(), primaryWindowBounds.top.toFloat(), null)
-                                        }
-                                        swBitmap.recycle()
-                                        full
-                                    } else {
-                                        swBitmap
-                                    }
-                                    if (!winDeferred.complete(aligned to false)) {
-                                        aligned?.recycle()
-                                    }
-                                } catch (t: Throwable) {
-                                    Log.w("SkydiveVision", "takeScreenshotOfWindow copy error: ${t.message}")
+        if (canUseWindowOnly) {
+            val winDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
+            lastScreenshotTimestampMs = System.currentTimeMillis()
+            runCatching {
+                takeScreenshotOfWindow(
+                    primaryWindowId,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val buffer = screenshot.hardwareBuffer
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                if (hwBitmap == null) {
                                     winDeferred.complete(null to false)
-                                } finally {
-                                    runCatching { buffer.close() }
+                                    return
                                 }
-                            }
-
-                            override fun onFailure(errorCode: Int) {
-                                val isSecure = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
-                                winDeferred.complete(null to isSecure)
+                                val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBitmap.recycle()
+                                val aligned = if (swBitmap != null &&
+                                    screenWidthPx > 0 && screenHeightPx > 0 &&
+                                    (swBitmap.width != screenWidthPx || swBitmap.height != screenHeightPx) &&
+                                    primaryWindowBounds != null
+                                ) {
+                                    val full = Bitmap.createBitmap(screenWidthPx, screenHeightPx, Bitmap.Config.ARGB_8888)
+                                    android.graphics.Canvas(full).apply {
+                                        drawColor(android.graphics.Color.BLACK)
+                                        drawBitmap(swBitmap, primaryWindowBounds.left.toFloat(), primaryWindowBounds.top.toFloat(), null)
+                                    }
+                                    swBitmap.recycle()
+                                    full
+                                } else {
+                                    swBitmap
+                                }
+                                if (!winDeferred.complete(aligned to false)) {
+                                    aligned?.recycle()
+                                }
+                            } catch (t: Throwable) {
+                                Log.w("SkydiveVision", "takeScreenshotOfWindow copy error: ${t.message}")
+                                winDeferred.complete(null to false)
+                            } finally {
+                                runCatching { buffer.close() }
                             }
                         }
-                    )
-                }.onFailure {
-                    winDeferred.complete(null to false)
-                }
 
-                val winRes = withTimeoutOrNull(2200L) { winDeferred.await() } ?: (null to false)
-                softBitmap = winRes.first
-                failedSecure = winRes.second
+                        override fun onFailure(errorCode: Int) {
+                            val isSecure = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                            winDeferred.complete(null to isSecure)
+                        }
+                    }
+                )
+            }.onFailure {
+                winDeferred.complete(null to false)
             }
+
+            val winRes = withTimeoutOrNull(2200L) { winDeferred.await() } ?: (null to false)
+            softBitmap = winRes.first
+            failedSecure = winRes.second
         }
 
         // Path 2B: Pure Android AccessibilityService.takeScreenshot(DEFAULT_DISPLAY) seamless fallback!
         if (softBitmap == null && !failedSecure) {
-            val now = System.currentTimeMillis()
-            val elapsedSinceLast = now - lastScreenshotTimestampMs
-            if (elapsedSinceLast < 1050L) {
-                if (!forceFresh && drawMarks && !highRes) {
-                    cachedScreenshotTriple?.let { return@withLock it }
-                }
-                delay(1050L - elapsedSinceLast)
+            val elapsed = System.currentTimeMillis() - lastScreenshotTimestampMs
+            if (elapsed < 1050L) {
+                delay(1050L - elapsed)
             }
-
             val rawDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
             lastScreenshotTimestampMs = System.currentTimeMillis()
 
-            // Run HardwareBuffer -> ARGB_8888 copy OFF the Main Thread on dedicated screenshotExecutor!
             runCatching {
                 takeScreenshot(
                     Display.DEFAULT_DISPLAY,
@@ -1402,51 +1469,58 @@ class SkydiveAccessibilityService :
             softBitmap = a11yRes.first
             failedSecure = a11yRes.second
         }
+        return softBitmap to failedSecure
+    }
 
-        val bitmap = softBitmap ?: return@withLock Triple(null, failedSecure, "")
+    override suspend fun captureRawLiveBitmap(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        refreshDisplayMetrics()
+        val geometry = SkydiveApp.instance.foldDisplayManager.geometry.value
+        val activePkg = lastForegroundPackage.ifBlank { "android" }
+        val isBankingPkg = BankingAppDetector.isBankingOrWalletApp(activePkg)
+        val cfg = SkydiveApp.instance.configStore.config.value
+        val projection = SkydiveApp.instance.mediaProjectionEngine
 
-        // Heavy perceptual hash, Privacy Shield redaction, SoM/grid drawing, and JPEG encoding off Main Thread!
-        return@withLock withContext(Dispatchers.Default) {
-            try {
-                val isSecure = SetOfMarkRenderer.isLikelyFlagSecureFrame(bitmap)
-                val dHash = if (isSecure) "" else SetOfMarkRenderer.computePerceptualDHash(bitmap)
-                val encoded = if (isSecure) {
-                    null
-                } else {
-                    val redact = SkydiveApp.instance.configStore.config.value.enablePrivacyRedaction
-                    val shortEdge = if (highRes) {
-                        SetOfMarkRenderer.AUTONOMOUS_HD_SHORT_EDGE
-                    } else {
-                        SetOfMarkRenderer.LIVE_STREAM_SHORT_EDGE
-                    }
-                    val quality = if (highRes) {
-                        SetOfMarkRenderer.AUTONOMOUS_HD_JPEG_QUALITY
-                    } else {
-                        SetOfMarkRenderer.LIVE_JPEG_QUALITY
-                    }
-                    SetOfMarkRenderer.renderAnnotatedBase64(
-                        source = bitmap,
-                        nodes = nodes,
-                        drawMarks = drawMarks,
-                        redactSecrets = redact,
-                        extraSensitiveRects = extraSensitiveRects,
-                        targetShortEdge = shortEdge,
-                        jpegQuality = quality,
-                        drawCoordinateGrid = !drawMarks || nodes.size < 8
-                    )
-                }
-                val result = Triple(encoded, isSecure, dHash)
-                if (drawMarks && !highRes) {
-                    cachedScreenshotTriple = result
-                }
-                result
-            } catch (t: Throwable) {
-                Log.e("SkydiveVision", "Render SoM error: ${t.message}")
-                Triple(null, false, "")
-            } finally {
-                bitmap.recycle()
+        // Fast lock-free GPU path (<2 ms) when MediaProjection is active
+        if (cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) {
+            projection.captureLatestBitmap(
+                maxAgeMs = 15_000L,
+                expectedWidthPx = geometry.widthPx,
+                expectedHeightPx = geometry.heightPx
+            )?.let { return it }
+        }
+
+        var singleWindowId = -1
+        var singleWindowBounds: Rect? = null
+        var pkgName = activePkg
+        withContext(Dispatchers.Main) {
+            val targetRoots = findTargetAppRootWindows()
+            val pkgs = targetRoots.mapNotNull { it.packageName?.toString()?.takeIf { p -> p.isNotBlank() && p != packageName } }
+            if (pkgs.isNotEmpty()) pkgName = pkgs.first()
+            if (targetRoots.size == 1) {
+                val singleRoot = targetRoots.first()
+                singleWindowId = singleRoot.windowId
+                singleWindowBounds = runCatching {
+                    singleRoot.window?.let { w -> Rect().also { w.getBoundsInScreen(it) } }
+                }.getOrNull()
             }
         }
+
+        val (rawBmp, secure) = screenshotMutex.withLock {
+            acquireRawScreenBitmapLocked(
+                activePackage = pkgName,
+                primaryWindowId = singleWindowId,
+                primaryWindowBounds = singleWindowBounds,
+                screenWidthPx = geometry.widthPx,
+                screenHeightPx = geometry.heightPx
+            )
+        }
+        val bmp = rawBmp ?: return null
+        if (secure || SetOfMarkRenderer.isLikelyFlagSecureFrame(bmp)) {
+            bmp.recycle()
+            return null
+        }
+        return bmp
     }
 
     private fun getInstalledAppsHint(): String {

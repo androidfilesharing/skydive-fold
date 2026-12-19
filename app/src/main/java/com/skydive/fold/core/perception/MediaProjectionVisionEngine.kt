@@ -241,6 +241,12 @@ class MediaProjectionVisionEngine(private val context: Context) {
 
     fun setMotionFrameListener(listener: ((TimedVisualFrame) -> Unit)?) {
         motionListener = listener
+        if (listener == null) {
+            watcherJob?.cancel()
+            watcherJob = null
+        } else if (isReadyForCapture() && watcherJob?.isActive != true) {
+            startPerceptualWatcherLoop()
+        }
     }
 
     fun isReadyForCapture(): Boolean = _isActive.value && !pausedForPrivacy && mediaProjection != null
@@ -287,7 +293,9 @@ class MediaProjectionVisionEngine(private val context: Context) {
         imageReader = reader
         virtualDisplay = vd
         _isActive.value = true
-        startPerceptualWatcherLoop()
+        if (motionListener != null) {
+            startPerceptualWatcherLoop()
+        }
         Log.i(TAG, "MediaProjection 30 FPS Vision ACTIVE (${targetW}x${targetH} @ ${captureDensityDpi}dpi)")
     }
 
@@ -388,7 +396,7 @@ class MediaProjectionVisionEngine(private val context: Context) {
      * immediately captured into the temporal keyframe ring AND pushed to Live Vision!
      */
     fun triggerPostActionPeakSampling() {
-        if (!isReadyForCapture()) return
+        if (motionListener == null || !isReadyForCapture()) return
         scope.launch {
             for (waitMs in listOf(180L, 210L)) {
                 delay(waitMs)

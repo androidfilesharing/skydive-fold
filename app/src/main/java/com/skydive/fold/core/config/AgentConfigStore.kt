@@ -42,6 +42,7 @@ data class AgentConfig(
     val enablePrivacyRedaction: Boolean = true,
     val enableGlidingCursor: Boolean = true,
     val enableWakeWord: Boolean = true,
+    val requireProjectionOnWakeWord: Boolean = true,
     val autoDuckMediaDuringLive: Boolean = true,
     val enableShizukuBackend: Boolean = true,
     val enableMediaProjectionVision: Boolean = true,
@@ -170,6 +171,7 @@ class AgentConfigStore(context: Context) {
             enablePrivacyRedaction = prefs.getBoolean("enable_privacy_redaction", true),
             enableGlidingCursor = prefs.getBoolean("enable_gliding_cursor", true),
             enableWakeWord = loadedWakeWord,
+            requireProjectionOnWakeWord = prefs.getBoolean("require_projection_on_wake_word", true),
             autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
@@ -196,6 +198,7 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_privacy_redaction", c.enablePrivacyRedaction)
             .putBoolean("enable_gliding_cursor", c.enableGlidingCursor)
             .putBoolean("enable_wake_word", c.enableWakeWord)
+            .putBoolean("require_projection_on_wake_word", c.requireProjectionOnWakeWord)
             .putBoolean("auto_volume_dip_live_v3", c.autoDuckMediaDuringLive)
             .putBoolean("enable_shizuku_backend", c.enableShizukuBackend)
             .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)

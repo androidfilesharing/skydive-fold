@@ -14,6 +14,9 @@ import androidx.lifecycle.lifecycleScope
 import com.skydive.fold.service.SkydiveAccessibilityService
 import com.skydive.fold.service.SkydiveLiveForegroundService
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -36,6 +39,7 @@ class MediaProjectionPermissionActivity : ComponentActivity() {
     private val captureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
+        _isAwaitingConsent.value = false
         val app = SkydiveApp.instance
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
             SkydiveLiveForegroundService.startWithGrant(
@@ -69,6 +73,7 @@ class MediaProjectionPermissionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        _isAwaitingConsent.value = true
         startLiveAfter = intent?.getBooleanExtra(EXTRA_START_LIVE_AFTER, false) == true
         enableMicForLive = intent?.getBooleanExtra(EXTRA_ENABLE_MIC, true) ?: true
         micOnlyTrampoline = intent?.getBooleanExtra(EXTRA_MIC_ONLY_TRAMPOLINE, false) == true
@@ -125,13 +130,21 @@ class MediaProjectionPermissionActivity : ComponentActivity() {
     }
 
     private fun finishQuietly() {
+        _isAwaitingConsent.value = false
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
     }
 
+    override fun onDestroy() {
+        _isAwaitingConsent.value = false
+        super.onDestroy()
+    }
+
     companion object {
         private const val TAG = "SkydivePermAct"
+        private val _isAwaitingConsent = MutableStateFlow(false)
+        val isAwaitingConsent: StateFlow<Boolean> = _isAwaitingConsent.asStateFlow()
         const val EXTRA_START_LIVE_AFTER = "extra_start_live_after"
         const val EXTRA_ENABLE_MIC = "extra_enable_mic"
         const val EXTRA_MIC_ONLY_TRAMPOLINE = "extra_mic_only_trampoline"
@@ -194,12 +207,15 @@ class MediaProjectionPermissionActivity : ComponentActivity() {
                             )
                         }
                     }
+                    _isAwaitingConsent.value = true
                     hostCtx.startActivity(intent, opts.toBundle())
                 } else {
+                    _isAwaitingConsent.value = true
                     hostCtx.startActivity(intent)
                 }
                 true
             }.onFailure { e ->
+                _isAwaitingConsent.value = false
                 Log.w(TAG, "launchFromAnywhere failed: ${e.message}")
             }.getOrDefault(false)
         }
