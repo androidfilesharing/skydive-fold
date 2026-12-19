@@ -361,7 +361,7 @@ class GeminiWebRtcTransport(
             runCatching {
                 val p = sender.parameters
                 p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                p.encodings.forEach { it.maxBitrateBps = 700_000 }
+                p.encodings.forEach { it.maxBitrateBps = 950_000 }
                 sender.setParameters(p)
             }
 
@@ -771,7 +771,7 @@ class GeminiWebRtcTransport(
 
     private fun pushBitmapFrame(source: Bitmap, frameNum: Int) {
         val observer = videoSource?.capturerObserver ?: return
-        val maxEdge = 640
+        val maxEdge = 800
         val longEdge = max(source.width, source.height)
         val scaled = if (longEdge > maxEdge) {
             val ratio = maxEdge.toFloat() / longEdge.toFloat()
