@@ -340,7 +340,7 @@ class WakeWordForegroundService : Service() {
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
                 setShowBadge(false)
-                description = "Deteksi offline 'Hey Sky' (Sherpa-ONNX) tanpa mengganggu video/musik"
+                description = "Offline Hey Sky detection that does not interrupt video or music"
             }
             nm.createNotificationChannel(ch)
         }
@@ -360,11 +360,11 @@ class WakeWordForegroundService : Service() {
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_sky_status)
-            .setContentTitle("Standby Offline 'Halo Sky' Aktif")
-            .setContentText("Ucapkan \"Halo Sky\" kapan saja — 100% hands-free tanpa pause video")
+            .setContentTitle("Offline Hey Sky standby is on")
+            .setContentText("Say \"Hey Sky\" anytime — fully hands-free without pausing video")
             .setContentIntent(openPending)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Matikan", stopPending).build())
+            .addAction(Notification.Action.Builder(null, "Stop", stopPending).build())
             .build()
     }
 

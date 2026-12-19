@@ -340,9 +340,9 @@ class AuditWave1To3VerificationTest {
         assertEquals(0, alarmCtrl.secondaryInt)
 
         // QuickUtility: oz (28.35g) vs Indonesian ons (100g) & thousand-separated units "1.000 m ke km"
-        assertEquals("1 oz = 28,35 g", QuickUtilityEngine.tryEvaluate("1 oz ke g"))
+        assertEquals("1 oz = 28.35 g", QuickUtilityEngine.tryEvaluate("1 oz ke g"))
         assertEquals("1 ons = 100 g", QuickUtilityEngine.tryEvaluate("1 ons ke g"))
-        assertEquals("1.000 m = 1 km", QuickUtilityEngine.tryEvaluate("1.000 m ke km"))
+        assertEquals("1,000 m = 1 km", QuickUtilityEngine.tryEvaluate("1.000 m ke km"))
 
         // Concurrent thread-safety verification for ThreadLocal DecimalFormat
         val pool = Executors.newFixedThreadPool(8)
@@ -353,8 +353,8 @@ class AuditWave1To3VerificationTest {
                 }
             }
             val results = pool.invokeAll(tasks).map { it.get() }
-            assertEquals("1.000,25", results.first())
-            assertEquals("64.016", results.last())
+            assertEquals("1,000.25", results.first())
+            assertEquals("64,016", results.last())
         } finally {
             pool.shutdownNow()
         }
@@ -1094,10 +1094,10 @@ class AuditWave1To3VerificationTest {
 
         // 6. FoldDisplayManager clears sticky TABLETOP when folded back to Cover 6.5"
         val foldMgr = FoldDisplayManager()
-        foldMgr.updateMetrics(1968, 2184, 420, isHalfOpened = true)
+        foldMgr.updateMetrics(1968, 2184, 420, isHalfOpened = true, hasFoldingFeature = true)
         assertEquals(FoldPosture.TABLETOP, foldMgr.geometry.value.posture)
-        foldMgr.updateMetrics(1080, 2520, 420)
-        assertEquals("Folding shut to Cover 6.5\" must clear sticky TABLETOP!", FoldPosture.COVER_FOLDED, foldMgr.geometry.value.posture)
+        foldMgr.updateMetrics(1080, 2520, 420, hasFoldingFeature = true)
+        assertEquals("Folding shut to the cover display must clear sticky TABLETOP!", FoldPosture.COVER_FOLDED, foldMgr.geometry.value.posture)
 
         // 7. OrbPositionPlanner clears center Split-Screen hinge on Main 8.0" Unfolded
         val unfoldedSlot = com.skydive.fold.core.fold.OrbPositionPlanner.chooseBestSlot(
@@ -1109,7 +1109,16 @@ class AuditWave1To3VerificationTest {
             rawInteractiveRects = emptyList()
         )
         val exactCenter = (1968 - 168) / 2
-        assertTrue("Unfolded default Orb slot should sit clear of exact center hinge", unfoldedSlot.x > exactCenter + 80)
+        assertEquals("Standard and unfolded phones without a reported hinge stay centered", exactCenter, unfoldedSlot.x)
+        val hingedSlot = com.skydive.fold.core.fold.OrbPositionPlanner.candidateSlots(
+            screenW = 1968,
+            screenH = 2184,
+            orbSizePx = 168,
+            topSafeY = 120,
+            edgeMarginPx = 36,
+            hingeCenterXPx = 984
+        ).first()
+        assertTrue("A reported hinge should offset the default Orb slot", hingedSlot.x > exactCenter + 80)
 
         // 8. Single-emit deadline LiveActionConfirmation helper math
         val confirm = LiveActionConfirmation(

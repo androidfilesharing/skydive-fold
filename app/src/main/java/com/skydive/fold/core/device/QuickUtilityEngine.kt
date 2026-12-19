@@ -15,13 +15,10 @@ import kotlin.math.roundToLong
  */
 object QuickUtilityEngine {
 
-    private val idSymbols = DecimalFormatSymbols(Locale.forLanguageTag("id-ID")).apply {
-        groupingSeparator = '.'
-        decimalSeparator = ','
-    }
+    private val usSymbols = DecimalFormatSymbols(Locale.US)
     // DecimalFormat is NOT thread-safe -> use ThreadLocal instances
-    private val intFormat = ThreadLocal.withInitial { DecimalFormat("#,##0", idSymbols) }
-    private val decFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.##", idSymbols) }
+    private val intFormat = ThreadLocal.withInitial { DecimalFormat("#,##0", usSymbols) }
+    private val decFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.##", usSymbols) }
 
     fun tryEvaluate(rawLower: String): String? {
         val s = rawLower.trim()
@@ -37,13 +34,13 @@ object QuickUtilityEngine {
 
     private fun tryPercentageOf(s: String): String? {
         val pctRegex = Regex(
-            "^(?:(?:berapa|hitung|hasil)\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(?:%|persen|percent)\\s+(?:dari|of)\\s+(\\d+(?:[.,]\\d+)?)(?:\\s*(ribu|rb|juta|jt|miliar|milyar))?$"
+            "^(?:(?:berapa|hitung|hasil|what(?:'s| is)|calculate)\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(?:%|persen|percent)\\s+(?:dari|of)\\s+(\\d+(?:[.,]\\d+)?)(?:\\s*(ribu|rb|juta|jt|miliar|milyar|thousand|million))?$"
         )
         val m = pctRegex.find(s) ?: return null
         val pct = parseNumber(m.groupValues[1], "") ?: return null
         val base = parseNumber(m.groupValues[2], m.groupValues[3]) ?: return null
         val result = (pct / 100.0) * base
-        return "${formatNumber(pct)}% dari ${formatNumber(base)} = ${formatNumber(result)}"
+        return "${formatNumber(pct)}% of ${formatNumber(base)} = ${formatNumber(result)}"
     }
 
     private fun tryUnitConversion(s: String): String? {
@@ -73,7 +70,7 @@ object QuickUtilityEngine {
 
         val lengthMeters = mapOf(
             "km" to 1000.0, "m" to 1.0, "cm" to 0.01, "mm" to 0.001,
-            "mil" to 1609.344, "inci" to 0.0254, "ft" to 0.3048
+            "mile" to 1609.344, "inch" to 0.0254, "ft" to 0.3048
         )
         val massGrams = mapOf(
             "kg" to 1000.0, "g" to 1.0, "mg" to 0.001,
@@ -84,7 +81,7 @@ object QuickUtilityEngine {
             "MB" to 1024.0.pow(2), "KB" to 1024.0
         )
         val timeSecs = mapOf(
-            "jam" to 3600.0, "menit" to 60.0, "detik" to 1.0
+            "hour" to 3600.0, "minute" to 60.0, "second" to 1.0
         )
 
         val tables = listOf(lengthMeters, massGrams, dataBytes, timeSecs)
@@ -105,8 +102,8 @@ object QuickUtilityEngine {
             "m", "meter" -> "m"
             "cm", "centimeter", "sentimeter" -> "cm"
             "mm", "milimeter" -> "mm"
-            "mil", "mile", "miles" -> "mil"
-            "inci", "inch" -> "inci"
+            "mil", "mile", "miles" -> "mile"
+            "inci", "inch" -> "inch"
             "kaki", "ft", "feet" -> "ft"
             "kg", "kilogram", "kilo" -> "kg"
             "g", "gr", "gram" -> "g"
@@ -121,9 +118,9 @@ object QuickUtilityEngine {
             "gb", "gigabyte" -> "GB"
             "mb", "megabyte" -> "MB"
             "kb", "kilobyte" -> "KB"
-            "jam", "hour", "hours" -> "jam"
-            "menit", "minute", "minutes" -> "menit"
-            "detik", "second", "seconds" -> "detik"
+            "jam", "hour", "hours" -> "hour"
+            "menit", "minute", "minutes" -> "minute"
+            "detik", "second", "seconds" -> "second"
             else -> raw
         }
     }
@@ -181,9 +178,9 @@ object QuickUtilityEngine {
             .replace(',', '.')
         val base = cleaned.toDoubleOrNull() ?: return null
         val mul = when (unit.lowercase(Locale.ROOT)) {
-            "ribu", "rb" -> 1_000.0
-            "juta", "jt" -> 1_000_000.0
-            "miliar", "milyar" -> 1_000_000_000.0
+            "ribu", "rb", "thousand" -> 1_000.0
+            "juta", "jt", "million" -> 1_000_000.0
+            "miliar", "milyar", "billion" -> 1_000_000_000.0
             else -> 1.0
         }
         return base * mul

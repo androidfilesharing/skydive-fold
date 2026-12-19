@@ -82,9 +82,9 @@ object FastPathEngine {
         "chrome" to ("com.android.chrome" to "Chrome"),
         "browser" to ("com.android.chrome" to "Chrome"),
         "google" to ("com.google.android.googlequicksearchbox" to "Google"),
-        "settings" to ("com.android.settings" to "Pengaturan"),
-        "pengaturan" to ("com.android.settings" to "Pengaturan"),
-        "setelan" to ("com.android.settings" to "Pengaturan"),
+        "settings" to ("com.android.settings" to "Settings"),
+        "pengaturan" to ("com.android.settings" to "Settings"),
+        "setelan" to ("com.android.settings" to "Settings"),
         "clock" to ("com.sec.android.app.clockpackage" to "Jam"),
         "jam" to ("com.sec.android.app.clockpackage" to "Jam"),
         "world clock" to ("com.sec.android.app.clockpackage" to "Jam"),
@@ -285,35 +285,35 @@ object FastPathEngine {
 
         // 1. System Navigation Shortcuts
         when {
-            lower in setOf("kembali", "back", "balik", "go back") ->
-                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.BACK, "Kembali"))
+            lower in setOf("kembali", "back", "balik", "go back", "go back please") ->
+                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.BACK, "Back"))
 
             lower in setOf("home", "beranda", "layar utama", "ke home", "go home") ->
-                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.HOME, "Ke Beranda"))
+                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.HOME, "Home"))
 
             lower in setOf("recent", "recents", "aplikasi terakhir", "multitask") ->
-                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.RECENTS, "Aplikasi Terakhir"))
+                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.RECENTS, "Recent apps"))
 
             lower in setOf("notifikasi", "notifications", "buka notifikasi", "panel notifikasi") ->
-                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.NOTIFICATIONS, "Buka Notifikasi"))
+                return FastPathMatch(AgentAction.SystemKey(SystemKeyAction.NOTIFICATIONS, "Open notifications"))
 
-            lower in setOf("scroll bawah", "scroll ke bawah", "gulir bawah", "gulir ke bawah", "geser bawah", "geser ke bawah", "scroll down", "bawah") ->
-                return FastPathMatch(AgentAction.Swipe(SwipeDirection.DOWN, "Scroll ke bawah"))
+            lower in setOf("scroll bawah", "scroll ke bawah", "gulir bawah", "gulir ke bawah", "geser bawah", "geser ke bawah", "scroll down", "swipe down", "bawah") ->
+                return FastPathMatch(AgentAction.Swipe(SwipeDirection.DOWN, "Scroll down"))
 
-            lower in setOf("scroll atas", "scroll ke atas", "gulir atas", "gulir ke atas", "geser atas", "geser ke atas", "scroll up", "atas") ->
-                return FastPathMatch(AgentAction.Swipe(SwipeDirection.UP, "Scroll ke atas"))
+            lower in setOf("scroll atas", "scroll ke atas", "gulir atas", "gulir ke atas", "geser atas", "geser ke atas", "scroll up", "swipe up", "atas") ->
+                return FastPathMatch(AgentAction.Swipe(SwipeDirection.UP, "Scroll up"))
 
             lower in setOf("geser kanan", "geser ke kanan", "swipe right") ->
-                return FastPathMatch(AgentAction.Swipe(SwipeDirection.RIGHT, "Geser ke kanan"))
+                return FastPathMatch(AgentAction.Swipe(SwipeDirection.RIGHT, "Swipe right"))
 
             lower in setOf("geser kiri", "geser ke kiri", "swipe left") ->
-                return FastPathMatch(AgentAction.Swipe(SwipeDirection.LEFT, "Geser ke kiri"))
+                return FastPathMatch(AgentAction.Swipe(SwipeDirection.LEFT, "Swipe left"))
 
             lower in setOf("zoom in", "perbesar", "perbesar layar", "perbesar foto", "perbesar peta", "zoom in lagi") ->
-                return FastPathMatch(AgentAction.PinchZoom(zoomIn = true, label = "Zoom in (2 kursor)"))
+                return FastPathMatch(AgentAction.PinchZoom(zoomIn = true, label = "Zoom in (2 cursors)"))
 
             lower in setOf("zoom out", "perkecil", "perkecil layar", "perkecil foto", "perkecil peta", "zoom out lagi") ->
-                return FastPathMatch(AgentAction.PinchZoom(zoomIn = false, label = "Zoom out (2 kursor)"))
+                return FastPathMatch(AgentAction.PinchZoom(zoomIn = false, label = "Zoom out (2 cursors)"))
         }
 
         // 2. Deep Search & Navigation Intents (Maps, Navigation, YouTube, Spotify, Play Store, Google, Direct URL)
@@ -325,7 +325,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.MAPS_NAVIGATION,
                         queryOrUri = dest,
-                        label = "Navigasi ke \"$dest\""
+                        label = "Navigate to \"$dest\""
                     )
                 )
             }
@@ -339,7 +339,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.MAPS_SEARCH,
                         queryOrUri = query,
-                        label = "Cari \"$query\" di Google Maps"
+                        label = "Search \"$query\" on Google Maps"
                     )
                 )
             }
@@ -354,7 +354,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.YOUTUBE_SEARCH,
                         queryOrUri = query,
-                        label = "Cari \"$query\" di YouTube"
+                        label = "Search \"$query\" on YouTube"
                     )
                 )
             }
@@ -368,7 +368,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.SPOTIFY_SEARCH,
                         queryOrUri = query,
-                        label = "Cari \"$query\" di Spotify"
+                        label = "Search \"$query\" on Spotify"
                     )
                 )
             }
@@ -384,7 +384,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.PLAY_STORE_SEARCH,
                         queryOrUri = appQuery,
-                        label = "Cari \"$appQuery\" di Play Store"
+                        label = "Search \"$appQuery\" on Play Store"
                     )
                 )
             }
@@ -400,7 +400,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.WEB_SEARCH,
                         queryOrUri = query,
-                        label = "Cari \"$query\" di Google"
+                        label = "Search \"$query\" on Google"
                     )
                 )
             }
@@ -415,7 +415,7 @@ object FastPathEngine {
                 AgentAction.LaunchDeepIntent(
                     intentKind = DeepIntentKind.WEB_URL,
                     queryOrUri = normalized,
-                    label = "Buka $rawUrl"
+                    label = "Open $rawUrl"
                 )
             )
         }
@@ -454,7 +454,7 @@ object FastPathEngine {
                             AgentAction.LaunchDeepIntent(
                                 intentKind = DeepIntentKind.SETTINGS_PAGE,
                                 queryOrUri = actionStr,
-                                label = "Buka Pengaturan ($kw)"
+                                label = "Open Settings ($kw)"
                             )
                         )
                     }
@@ -473,7 +473,7 @@ object FastPathEngine {
                         somId = editableNode.somId,
                         text = textToType,
                         submit = false,
-                        label = "Ketik \"$textToType\""
+                        label = "Type \"$textToType\""
                     )
                 )
             }
@@ -493,7 +493,7 @@ object FastPathEngine {
                             AgentAction.GuideHighlight(
                                 somId = matchedNode.somId,
                                 boundsNorm = matchedNode.boundsNorm,
-                                instruction = "Ketuk \"${matchedNode.displayLabel}\" di sini"
+                                instruction = "Tap \"${matchedNode.displayLabel}\" here"
                             )
                         )
                     } else {
@@ -501,7 +501,7 @@ object FastPathEngine {
                         FastPathMatch(
                             AgentAction.TapNode(
                                 somId = matchedNode.somId,
-                                label = "Ketuk \"${matchedNode.displayLabel}\"",
+                                label = "Tap \"${matchedNode.displayLabel}\"",
                                 isSensitive = sensitive
                             )
                         )
@@ -547,7 +547,7 @@ object FastPathEngine {
                     AgentAction.LaunchDeepIntent(
                         intentKind = DeepIntentKind.WHATSAPP_CHAT,
                         queryOrUri = url,
-                        label = "Buka WhatsApp ke $digits"
+                        label = "Open WhatsApp to $digits"
                     )
                 )
             }
@@ -564,7 +564,7 @@ object FastPathEngine {
                     AgentAction.DeviceControl(
                         kind = DeviceControlKind.SEND_SMS,
                         valueStr = "$phone|$body",
-                        label = "Draft SMS ke $phone"
+                        label = "Draft SMS to $phone"
                     )
                 )
             }
@@ -580,7 +580,7 @@ object FastPathEngine {
                 AgentAction.DeviceControl(
                     kind = DeviceControlKind.COMPOSE_EMAIL,
                     valueStr = "$to|$subject|",
-                    label = "Draft Email ke $to"
+                    label = "Draft email to $to"
                 )
             )
         }
@@ -591,7 +591,7 @@ object FastPathEngine {
                 val payload = m.groupValues[1].trim()
                 if (payload.isNotEmpty()) {
                     return FastPathMatch(
-                        AgentAction.DeviceControl(DeviceControlKind.SHARE_TEXT, valueStr = payload, label = "Bagikan Teks")
+                        AgentAction.DeviceControl(DeviceControlKind.SHARE_TEXT, valueStr = payload, label = "Share text")
                     )
                 }
             }
@@ -614,7 +614,7 @@ object FastPathEngine {
                 AgentAction.DeviceControl(
                     kind = DeviceControlKind.QUICK_CALCULATE,
                     valueStr = calcResult,
-                    label = "Hasil Hitungan"
+                    label = "Calculation result"
                 )
             )
         }
@@ -624,29 +624,29 @@ object FastPathEngine {
             !lower.contains("buka") && lower.length <= 42
         ) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.GET_TIME_DATE, label = "Waktu & Tanggal")
+                AgentAction.DeviceControl(DeviceControlKind.GET_TIME_DATE, label = "Time and date")
             )
         }
         if (Regex("^(?:baterai(?:\\s+tinggal|\\s+sisa)?\\s+berapa|berapa\\s+persen\\s+baterai|cek\\s+baterai|status\\s+baterai|sisa\\s+baterai|battery\\s*(?:level|status)?).*$").matches(lower) &&
             lower.length <= 42
         ) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.GET_BATTERY_STATUS, label = "Status Baterai")
+                AgentAction.DeviceControl(DeviceControlKind.GET_BATTERY_STATUS, label = "Battery status")
             )
         }
         if (Regex("^(?:volume\\s+berapa|berapa\\s+persen\\s+volume|cek\\s+volume|status\\s+volume).*$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.GET_VOLUME_STATUS, label = "Status Volume")
+                AgentAction.DeviceControl(DeviceControlKind.GET_VOLUME_STATUS, label = "Volume status")
             )
         }
-        if (Regex("^(?:cek\\s+(?:penyimpanan|storage|memori)|sisa\\s+(?:penyimpanan|storage|memori)|(?:penyimpanan|storage|memori)\\s+(?:tinggal|sisa)\\s+berapa|status\\s+(?:penyimpanan|storage)).*$").matches(lower)) {
+        if (Regex("^(?:cek\\s+(?:penyimpanan|storage|memori)|sisa\\s+(?:penyimpanan|storage|memori)|(?:penyimpanan|storage|memori)\\s+(?:tinggal|sisa)\\s+berapa|status\\s+(?:penyimpanan|storage)|check\\s+(?:storage|memory)|storage\\s+status).*$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.GET_STORAGE_STATUS, label = "Status Penyimpanan")
+                AgentAction.DeviceControl(DeviceControlKind.GET_STORAGE_STATUS, label = "Storage status")
             )
         }
         if (Regex("^(?:cek\\s+(?:wi-?fi|jaringan|internet|koneksi)|status\\s+(?:wi-?fi|jaringan|internet|koneksi)|lagi\\s+pakai\\s+wi-?fi\\s+atau\\s+data).*$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.GET_NETWORK_STATUS, label = "Status Jaringan")
+                AgentAction.DeviceControl(DeviceControlKind.GET_NETWORK_STATUS, label = "Network status")
             )
         }
 
@@ -657,7 +657,7 @@ object FastPathEngine {
         // --- A1. Instant Safe Mode m-Banking (officially pauses Accessibility via disableSelf()) ---
         if (Regex("\\b(?:mode\\s*(?:m[-\\s]?banking|banking|bank)|banking\\s*mode|jeda\\s*(?:aksesibilitas|skydive)|matikan\\s*aksesibilitas|mau\\s*(?:buka|akses|pakai)\\s*m[-\\s]?banking)\\b").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.BANKING_MODE, label = "Mode m-Banking (Jeda Aksesibilitas)")
+                AgentAction.DeviceControl(DeviceControlKind.BANKING_MODE, label = "Banking Safe Mode (pause Accessibility)")
             )
         }
 
@@ -666,7 +666,7 @@ object FastPathEngine {
             Regex("^(?:sembunyikan|hilangkan|tutup|hide)\\s+(?:sky|skydive|bola)$").matches(lower)
         ) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.HIDE_ORB, label = "Sembunyikan Orb")
+                AgentAction.DeviceControl(DeviceControlKind.HIDE_ORB, label = "Hide Orb")
             )
         }
         val moveOrbRegex = Regex("\\b(?:pindah\\w*|geser\\w*|taruh|letakkan|move)\\b.*\\b(?:orb|bola\\s*(?:sky\\w*|orb|melayang)|ikon\\s*sky\\w*|icon\\s*sky\\w*)\\b(?:\\s*(?:ke|di|to))?\\s*(.*)$")
@@ -676,7 +676,7 @@ object FastPathEngine {
                 AgentAction.DeviceControl(
                     kind = DeviceControlKind.MOVE_ORB,
                     valueStr = targetPos,
-                    label = "Pindah Orb"
+                    label = "Move Orb"
                 )
             )
         }
@@ -685,7 +685,7 @@ object FastPathEngine {
         val stream = extractAudioStream(lower)
         if (Regex("^(?:buka\\s+)?(?:panel|slider)\\s+volume$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_VOLUME_PANEL, label = "Buka Panel Volume")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_VOLUME_PANEL, label = "Open volume panel")
             )
         }
 
@@ -716,7 +716,7 @@ object FastPathEngine {
                         kind = DeviceControlKind.VOLUME_SET,
                         valueInt = num.coerceIn(0, 100),
                         valueStr = stream,
-                        label = "Atur Volume ${num.coerceIn(0, 100)}%"
+                        label = "Set volume ${num.coerceIn(0, 100)}%"
                     )
                 )
             }
@@ -725,29 +725,29 @@ object FastPathEngine {
         // Mute / Unmute
         if (lower in setOf("mute", "bisukan", "bisukan suara", "matikan suara", "matiin suara", "matikan volume", "matiin volume", "senyapkan suara", "mute volume", "mute sound")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.VOLUME_MUTE, valueStr = stream, label = "Bisukan Suara")
+                AgentAction.DeviceControl(DeviceControlKind.VOLUME_MUTE, valueStr = stream, label = "Mute sound")
             )
         }
         if (lower in setOf("unmute", "nyalakan suara", "nyalain suara", "hidupkan suara", "aktifkan suara", "unmute volume", "unmute sound")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.VOLUME_UNMUTE, valueStr = stream, label = "Aktifkan Suara")
+                AgentAction.DeviceControl(DeviceControlKind.VOLUME_UNMUTE, valueStr = stream, label = "Unmute sound")
             )
         }
 
         // Ringer mode (Silent / Vibrate / Normal)
         if (Regex("^(?:aktifkan\\s+|ubah\\s+ke\\s+|ke\\s+)?(?:mode\\s+senyap|mode\\s+hening|mode\\s+silent|silent\\s+mode)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.RINGER_SILENT, label = "Mode Senyap")
+                AgentAction.DeviceControl(DeviceControlKind.RINGER_SILENT, label = "Silent mode")
             )
         }
         if (Regex("^(?:aktifkan\\s+|ubah\\s+ke\\s+|ke\\s+)?(?:mode\\s+getar|mode\\s+vibrate|vibrate\\s+mode|aktifkan\\s+getar)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.RINGER_VIBRATE, label = "Mode Getar")
+                AgentAction.DeviceControl(DeviceControlKind.RINGER_VIBRATE, label = "Vibrate mode")
             )
         }
         if (Regex("^(?:aktifkan\\s+|ubah\\s+ke\\s+|ke\\s+)?(?:mode\\s+dering|mode\\s+normal|aktifkan\\s+dering)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.RINGER_NORMAL, label = "Mode Dering Normal")
+                AgentAction.DeviceControl(DeviceControlKind.RINGER_NORMAL, label = "Normal ringer mode")
             )
         }
 
@@ -758,7 +758,7 @@ object FastPathEngine {
         if (volUpRegex.containsMatchIn(lower) && !lower.contains("kecil") && !lower.contains("turun") && !lower.contains("pelan")) {
             val steps = extractStepCount(lower)
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.VOLUME_UP, valueInt = steps, valueStr = stream, label = "Naikkan Volume")
+                AgentAction.DeviceControl(DeviceControlKind.VOLUME_UP, valueInt = steps, valueStr = stream, label = "Volume up")
             )
         }
 
@@ -769,90 +769,90 @@ object FastPathEngine {
         if (volDownRegex.containsMatchIn(lower)) {
             val steps = extractStepCount(lower)
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.VOLUME_DOWN, valueInt = steps, valueStr = stream, label = "Turunkan Volume")
+                AgentAction.DeviceControl(DeviceControlKind.VOLUME_DOWN, valueInt = steps, valueStr = stream, label = "Volume down")
             )
         }
 
         // --- C. Media Playback Controls ---
         if (Regex("^(?:lagu\\s+berikutnya|lagu\\s+selanjutnya|musik\\s+berikutnya|skip\\s+(?:lagu|musik|track)|ganti\\s+lagu|lewati\\s+lagu|next\\s+(?:song|track|music)|next)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.MEDIA_NEXT, label = "Lagu Berikutnya")
+                AgentAction.DeviceControl(DeviceControlKind.MEDIA_NEXT, label = "Next track")
             )
         }
         if (Regex("^(?:lagu\\s+sebelumnya|musik\\s+sebelumnya|previous\\s+(?:song|track|music)|prev\\s+(?:song|track)|ulang\\s+lagu)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.MEDIA_PREVIOUS, label = "Lagu Sebelumnya")
+                AgentAction.DeviceControl(DeviceControlKind.MEDIA_PREVIOUS, label = "Previous track")
             )
         }
         if (Regex("^(?:pause|jeda|pause\\s+(?:lagu|musik|video)|jeda\\s+(?:lagu|musik|video)|hentikan\\s+(?:lagu|musik)|stop\\s+(?:lagu|musik)|matikan\\s+(?:lagu|musik)|matiin\\s+(?:lagu|musik)|lanjutkan\\s+(?:lagu|musik)|resume\\s+(?:lagu|musik)|play\\s+pause)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.MEDIA_PLAY_PAUSE, label = "Jeda / Lanjutkan Media")
+                AgentAction.DeviceControl(DeviceControlKind.MEDIA_PLAY_PAUSE, label = "Play / pause media")
             )
         }
 
         // --- D. Flashlight / Senter ---
         if (Regex("(?:(?:nyala(?:kan|in)?|hidup(?:kan|in)?|idup(?:kan|in)?|aktif(?:kan|in)?|buka|turn on|enable).*?(?:senter|flashlight|torch|lampu flash)|(?:senter|flashlight|torch)\\s+(?:nyala|hidup|on|aktif))").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.TORCH_ON, label = "Nyalakan Senter")
+                AgentAction.DeviceControl(DeviceControlKind.TORCH_ON, label = "Turn flashlight on")
             )
         }
         if (Regex("(?:(?:mati(?:kan|in)?|tutup|nonaktif(?:kan|in)?|padam(?:kan|in)?|turn off|disable).*?(?:senter|flashlight|torch|lampu flash)|(?:senter|flashlight|torch)\\s+(?:mati|off))").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.TORCH_OFF, label = "Matikan Senter")
+                AgentAction.DeviceControl(DeviceControlKind.TORCH_OFF, label = "Turn flashlight off")
             )
         }
         if (lower in setOf("senter", "flashlight", "torch", "toggle senter", "lampu senter")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.TORCH_TOGGLE, label = "Ubah Senter")
+                AgentAction.DeviceControl(DeviceControlKind.TORCH_TOGGLE, label = "Toggle flashlight")
             )
         }
 
         // --- E. Screenshot, Lock Screen, Split Screen, Quick Settings, Power Dialog, Auto-Rotate ---
         if (Regex("^(?:ambil\\s+|take\\s+)?(?:screenshot|ss|ss\\s+layar|tangkap\\s+layar|capture\\s+screen|foto\\s+layar)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.TAKE_SCREENSHOT, label = "Ambil Screenshot")
+                AgentAction.DeviceControl(DeviceControlKind.TAKE_SCREENSHOT, label = "Take screenshot")
             )
         }
         if (Regex("^(?:kunci\\s+layar|matikan\\s+layar|matiin\\s+layar|lock\\s+screen|kunci\\s+hp|tidurkan\\s+hp)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.LOCK_SCREEN, label = "Kunci Layar")
+                AgentAction.DeviceControl(DeviceControlKind.LOCK_SCREEN, label = "Lock screen")
             )
         }
         if (Regex("^(?:buka\\s+|aktifkan\\s+|mode\\s+)?(?:split\\s+screen|layar\\s+belah|bagi\\s+layar)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.SPLIT_SCREEN, label = "Mode Layar Belah")
+                AgentAction.DeviceControl(DeviceControlKind.SPLIT_SCREEN, label = "Split screen")
             )
         }
         if (Regex("^(?:buka\\s+|turunkan\\s+)?(?:quick\\s+settings|panel\\s+cepat|kontrol\\s+cepat|panel\\s+atas)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.QUICK_SETTINGS, label = "Buka Panel Cepat")
+                AgentAction.DeviceControl(DeviceControlKind.QUICK_SETTINGS, label = "Open quick settings")
             )
         }
         if (Regex("^(?:buka\\s+)?(?:menu\\s+power|menu\\s+daya|tombol\\s+power|power\\s+menu|matikan\\s+hp|restart\\s+hp|mulai\\s+ulang\\s+hp)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.POWER_DIALOG, label = "Buka Menu Daya")
+                AgentAction.DeviceControl(DeviceControlKind.POWER_DIALOG, label = "Open power menu")
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|aktif(?:kan|in)?|hidup(?:kan|in)?|enable)\\s+(?:rotasi\\s+otomatis|rotasi\\s+layar|auto\\s*rotate)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.ROTATION_ON, label = "Nyalakan Rotasi Otomatis")
+                AgentAction.DeviceControl(DeviceControlKind.ROTATION_ON, label = "Turn auto-rotate on")
             )
         }
         if (Regex("^(?:mati(?:kan|in)?|nonaktif(?:kan|in)?|kunci|disable|lock)\\s+(?:rotasi\\s+otomatis|rotasi\\s+layar|auto\\s*rotate)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.ROTATION_OFF, label = "Kunci Rotasi Layar")
+                AgentAction.DeviceControl(DeviceControlKind.ROTATION_OFF, label = "Lock screen rotation")
             )
         }
 
         // --- E2. Clipboard & Camera Direct Modes & Calendar Events ---
         if (lower in setOf("baca clipboard", "isi clipboard", "cek clipboard", "lihat clipboard", "apa isi clipboard")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_READ, label = "Baca Clipboard")
+                AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_READ, label = "Read clipboard")
             )
         }
         if (lower in setOf("tempel", "paste", "tempel teks", "paste teks", "tempel clipboard")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_PASTE, label = "Tempel Clipboard")
+                AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_PASTE, label = "Paste clipboard")
             )
         }
         val copyRegex = Regex("^(?:(?:tolong|coba|bisa)\\s+)*(?:salin|copy)\\s+(?:teks\\s+)?(.+)$", RegexOption.IGNORE_CASE)
@@ -861,7 +861,7 @@ object FastPathEngine {
                 val txt = m.groupValues[1].trim()
                 if (txt.isNotEmpty()) {
                     return FastPathMatch(
-                        AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_COPY, valueStr = txt, label = "Salin Teks")
+                        AgentAction.DeviceControl(DeviceControlKind.CLIPBOARD_COPY, valueStr = txt, label = "Copy text")
                     )
                 }
             }
@@ -869,17 +869,17 @@ object FastPathEngine {
 
         if (lower in setOf("ambil foto", "buka kamera foto", "jepret foto", "foto sekarang")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_PHOTO, label = "Buka Kamera Foto")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_PHOTO, label = "Open photo camera")
             )
         }
         if (lower in setOf("rekam video", "buka kamera video", "ambil video", "mode video")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_VIDEO, label = "Buka Kamera Video")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_VIDEO, label = "Open video camera")
             )
         }
         if (lower in setOf("foto selfie", "ambil selfie", "kamera depan", "buka kamera depan", "mode selfie")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_SELFIE, label = "Buka Kamera Selfie")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_CAMERA_SELFIE, label = "Open selfie camera")
             )
         }
 
@@ -911,7 +911,7 @@ object FastPathEngine {
                         valueInt = hr,
                         secondaryInt = min,
                         valueStr = title.replaceFirstChar { it.uppercase() },
-                        label = "Buat Jadwal \"$title\""
+                        label = "Create event \"$title\""
                     )
                 )
             }
@@ -925,42 +925,42 @@ object FastPathEngine {
             val pct = m.groupValues[1].toIntOrNull()
             if (pct != null) {
                 return FastPathMatch(
-                    AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = pct.coerceIn(5, 100), label = "Kecerahan ${pct.coerceIn(5, 100)}%")
+                    AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = pct.coerceIn(5, 100), label = "Brightness ${pct.coerceIn(5, 100)}%")
                 )
             }
         }
         if (Regex("(?:(?:kecerahan|brightness|layar).*?(?:maksimal|penuh|full|max|paling terang))").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = 100, label = "Kecerahan 100%")
+                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = 100, label = "Brightness 100%")
             )
         }
         if (Regex("(?:(?:kecerahan|brightness|layar).*?(?:minimum|min|paling redup|paling gelap))").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = 10, label = "Kecerahan 10%")
+                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_SET, valueInt = 10, label = "Brightness 10%")
             )
         }
         if (Regex("(?:(?:terang(?:kan|in)?|cerah(?:kan|in)?|naik(?:kan|an|in)?|tambah(?:kan|in)?|increase|raise).*?(?:layar|kecerahan|brightness)|(?:kecerahan|brightness).*?(?:naik|up|terang))").containsMatchIn(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_UP, valueInt = 22, label = "Terangkan Layar")
+                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_UP, valueInt = 22, label = "Brighten screen")
             )
         }
         if (!lower.contains("mode gelap") && !lower.contains("dark mode") &&
             Regex("(?:(?:redup(?:kan|in)?|gelap(?:kan|in)?|turun(?:kan|in)?|kurang(?:i|in)?|lower|decrease|dim).*?(?:layar|kecerahan|brightness)|(?:kecerahan|brightness).*?(?:turun|down|redup))").containsMatchIn(lower)
         ) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_DOWN, valueInt = 22, label = "Redupkan Layar")
+                AgentAction.DeviceControl(DeviceControlKind.BRIGHTNESS_DOWN, valueInt = 22, label = "Dim screen")
             )
         }
 
         // --- G. Timer & Alarm (+ View Alarms/Timers) ---
         if (lower in setOf("lihat alarm", "daftar alarm", "cek alarm", "show alarms")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.SHOW_ALARMS, label = "Lihat Daftar Alarm")
+                AgentAction.DeviceControl(DeviceControlKind.SHOW_ALARMS, label = "Show alarms")
             )
         }
         if (lower in setOf("lihat timer", "daftar timer", "cek timer", "show timers")) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.SHOW_TIMERS, label = "Lihat Daftar Timer")
+                AgentAction.DeviceControl(DeviceControlKind.SHOW_TIMERS, label = "Show timers")
             )
         }
         val timerRegex = Regex(
@@ -1009,7 +1009,7 @@ object FastPathEngine {
                             kind = DeviceControlKind.SET_ALARM,
                             valueInt = hour,
                             secondaryInt = minute,
-                            label = "Pasang Alarm $hh:$mm"
+                            label = "Set alarm $hh:$mm"
                         )
                     )
                 }
@@ -1019,48 +1019,48 @@ object FastPathEngine {
         // --- H. Wi-Fi / Bluetooth / NFC Panels & Smart Toggle Hybrid Handoff ---
         if (Regex("^(?:buka\\s+)?(?:panel\\s+)?(?:wi-?fi|internet)$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_WIFI_PANEL, label = "Buka Panel Wi-Fi")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_WIFI_PANEL, label = "Open Wi-Fi panel")
             )
         }
         if (Regex("^(?:buka\\s+)?panel\\s+nfc$").matches(lower)) {
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.OPEN_NFC_PANEL, label = "Buka Panel NFC")
+                AgentAction.DeviceControl(DeviceControlKind.OPEN_NFC_PANEL, label = "Open NFC panel")
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|hidup(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|turn on|turn off)\\s+(?:wi-?fi|internet)$").matches(lower)) {
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_WIFI_PANEL, label = "Buka Panel Wi-Fi"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_WIFI_PANEL, label = "Open Wi-Fi panel"),
                 shouldContinueToCloudAfter = true
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|hidup(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|turn on|turn off)\\s+bluetooth$").matches(lower)) {
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_BLUETOOTH_SETTINGS, label = "Buka Pengaturan Bluetooth"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_BLUETOOTH_SETTINGS, label = "Open Bluetooth settings"),
                 shouldContinueToCloudAfter = true
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|ubah\\s+ke)?\\s*(?:mode\\s+gelap|dark\\s+mode|mode\\s+terang|light\\s+mode)(?:\\s+layar)?$").matches(lower)) {
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_DISPLAY_SETTINGS, label = "Buka Pengaturan Tampilan"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_DISPLAY_SETTINGS, label = "Open display settings"),
                 shouldContinueToCloudAfter = true
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|turn on|turn off)\\s+(?:mode\\s+pesawat|airplane\\s+mode)$").matches(lower)) {
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_AIRPLANE_SETTINGS, label = "Buka Mode Pesawat"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_AIRPLANE_SETTINGS, label = "Open airplane mode"),
                 shouldContinueToCloudAfter = true
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|buka)\\s+hotspot$").matches(lower)) {
             val isToggle = !lower.startsWith("buka ")
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_HOTSPOT_SETTINGS, label = "Buka Pengaturan Hotspot"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_HOTSPOT_SETTINGS, label = "Open hotspot settings"),
                 shouldContinueToCloudAfter = isToggle
             )
         }
         if (Regex("^(?:nyala(?:kan|in)?|aktif(?:kan|in)?|mati(?:kan|in)?|nonaktif(?:kan|in)?|buka)?\\s*(?:mode\\s+)?(?:jangan\\s+ganggu|do\\s+not\\s+disturb|dnd)$").matches(lower)) {
             return FastPathMatch(
-                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_DND_SETTINGS, label = "Buka Jangan Ganggu"),
+                action = AgentAction.DeviceControl(DeviceControlKind.OPEN_DND_SETTINGS, label = "Open Do Not Disturb"),
                 shouldContinueToCloudAfter = !lower.startsWith("buka ")
             )
         }
@@ -1070,7 +1070,7 @@ object FastPathEngine {
         dialRegex.find(lower)?.let { m ->
             val num = m.groupValues[1].trim()
             return FastPathMatch(
-                AgentAction.DeviceControl(DeviceControlKind.DIAL_NUMBER, valueStr = num, label = "Telepon $num")
+                AgentAction.DeviceControl(DeviceControlKind.DIAL_NUMBER, valueStr = num, label = "Call $num")
             )
         }
 

@@ -217,6 +217,19 @@ object SetOfMarkRenderer {
         return RectF(baseX, baseY, baseX + badgeW, baseY + badgeH)
     }
 
+    fun redactBitmapIfEnabled(source: Bitmap): Bitmap {
+        val redact = runCatching {
+            com.skydive.fold.SkydiveApp.instance.configStore.config.value.enablePrivacyRedaction
+        }.getOrDefault(true)
+        if (!redact) return source
+        val nodes = LatestUiSnapshotStore.nodes
+        val extra = LatestUiSnapshotStore.extraSensitiveRects
+        if (nodes.isEmpty() && extra.isEmpty()) return source
+        val working = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true)
+        redactSensitiveNodesOnCanvas(Canvas(working), nodes, extra, working.width, working.height)
+        return working
+    }
+
     fun renderWithNormalizedRuler(scaledBitmap: Bitmap): Bitmap {
         val target = if (scaledBitmap.isMutable) {
             scaledBitmap

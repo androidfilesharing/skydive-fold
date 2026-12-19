@@ -77,8 +77,8 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
     if (confirmClearSummaries) {
         AlertDialog(
             onDismissRequest = { confirmClearSummaries = false },
-            title = { Text("Bersihkan Ringkasan Sesi?") },
-            text = { Text("Semua ringkasan lintas-sesi otomatis akan dihapus dari SQLite. Preferensi, Skills, dan Playbooks tetap aman.") },
+            title = { Text("Clear session summaries?") },
+            text = { Text("All automatic cross-session summaries will be deleted. Preferences, skills, and playbooks stay intact.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -86,12 +86,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         memory.clearSessionSummaries()
                     }
                 ) {
-                    Text("Hapus", color = SkydiveColors.Rose)
+                    Text("Delete", color = SkydiveColors.Rose)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearSummaries = false }) {
-                    Text("Batal")
+                    Text("Cancel")
                 }
             }
         )
@@ -100,8 +100,8 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
     if (confirmClearHistory) {
         AlertDialog(
             onDismissRequest = { confirmClearHistory = false },
-            title = { Text("Bersihkan Riwayat Tugas?") },
-            text = { Text("Semua catatan riwayat tugas & estimasi biaya di tab Riwayat akan dihapus permanen. Preferensi dan Playbooks tetap aman.") },
+            title = { Text("Clear task history?") },
+            text = { Text("All task history and cost estimates will be permanently deleted. Preferences and playbooks stay intact.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -109,12 +109,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         memory.clearHistory()
                     }
                 ) {
-                    Text("Hapus", color = SkydiveColors.Rose)
+                    Text("Delete", color = SkydiveColors.Rose)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearHistory = false }) {
-                    Text("Batal")
+                    Text("Cancel")
                 }
             }
         )
@@ -131,12 +131,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
         item(key = "header") {
             Column {
                 Text(
-                    text = "Memori 3-Tingkat",
+                    text = "Three-tier memory",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Menjaga konteks tetap tajam & hemat token lintas sesi",
+                    text = "Keeps context sharp and token-efficient across sessions",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ext.textSecondary
                 )
@@ -153,10 +153,10 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                     .padding(4.dp)
             ) {
                 listOf(
-                    Triple(0, "Preferensi", SkydiveIcons.Psychology),
+                    Triple(0, "Preferences", SkydiveIcons.Psychology),
                     Triple(1, "Skills", SkydiveIcons.AutoAwesome),
                     Triple(2, "Playbooks", SkydiveIcons.MenuBook),
-                    Triple(3, "Riwayat", SkydiveIcons.History)
+                    Triple(3, "History", SkydiveIcons.History)
                 ).forEach { (idx, title, icon) ->
                     val active = selectedTab == idx
                     Row(
@@ -198,7 +198,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                 item(key = "add_fact") {
                     MinimalCard {
                         Text(
-                            text = "Tambah Preferensi Pribadi",
+                            text = "Add a personal preference",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -206,7 +206,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         OutlinedTextField(
                             value = newFactKey,
                             onValueChange = { newFactKey = it },
-                            label = { Text("Topik (mis. Gaya WA, Alamat, Nama)") },
+                            label = { Text("Topic (e.g. chat style, address, name)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -214,7 +214,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         OutlinedTextField(
                             value = newFactVal,
                             onValueChange = { newFactVal = it },
-                            label = { Text("Detail yang harus diingat Skydive") },
+                            label = { Text("Detail Skydive should remember") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -230,7 +230,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         ) {
                             Icon(SkydiveIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Simpan ke Memori")
+                            Text("Save to memory")
                         }
                     }
                 }
@@ -239,7 +239,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                     item(key = "facts_empty") {
                         MinimalCard {
                             Text(
-                                text = "Belum ada preferensi tersimpan. Tambahkan preferensi di atas atau biarkan Skydive mempelajarinya otomatis saat kamu gunakan.",
+                                text = "No preferences saved yet. Add one above or let Skydive learn as you use it.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.textSecondary
                             )
@@ -267,7 +267,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 IconButton(onClick = { memory.deleteUserFact(fact.id) }) {
                                     Icon(
                                         imageVector = SkydiveIcons.DeleteOutline,
-                                        contentDescription = "Hapus",
+                                        contentDescription = "Delete",
                                         tint = ext.textSecondary
                                     )
                                 }
@@ -281,7 +281,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                 item(key = "add_skill") {
                     MinimalCard {
                         Text(
-                            text = "Ajarkan Skill Permanen ke Sky",
+                            text = "Teach Sky a permanent skill",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -289,7 +289,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         OutlinedTextField(
                             value = newSkillName,
                             onValueChange = { newSkillName = it },
-                            label = { Text("Nama Skill (mis. Buka Arsip Story IG)") },
+                            label = { Text("Skill name (e.g. Open Instagram Story archive)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -297,7 +297,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         OutlinedTextField(
                             value = newSkillSteps,
                             onValueChange = { newSkillSteps = it },
-                            label = { Text("Langkah-langkah singkat") },
+                            label = { Text("Short steps") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(8.dp))
@@ -308,14 +308,14 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             OutlinedTextField(
                                 value = newSkillPkg,
                                 onValueChange = { newSkillPkg = it },
-                                label = { Text("Package (opsional)") },
+                                label = { Text("Package (optional)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
                                 value = newSkillTriggers,
                                 onValueChange = { newSkillTriggers = it },
-                                label = { Text("Kata kunci") },
+                                label = { Text("Keywords") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -336,7 +336,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                         ) {
                             Icon(SkydiveIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Simpan Skill Permanen")
+                            Text("Save permanent skill")
                         }
                     }
                 }
@@ -345,7 +345,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                     item(key = "skills_empty") {
                         MinimalCard {
                             Text(
-                                text = "Belum ada skill permanen tersimpan. Ajari Sky lewat suara (\"simpan skill ini\") atau tambahkan langsung di atas — 0% lemot meski ratusan skill!",
+                                text = "No permanent skills saved yet. Teach Sky by voice (\"save this skill\") or add one above.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.textSecondary
                             )
@@ -366,7 +366,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                     )
                                     val meta = buildList {
                                         if (sk.appPackage.isNotBlank()) add(sk.appPackage.substringAfterLast('.'))
-                                        if (sk.triggerKeywords.isNotBlank()) add("kata kunci: ${sk.triggerKeywords}")
+                                        if (sk.triggerKeywords.isNotBlank()) add("keywords: ${sk.triggerKeywords}")
                                     }.joinToString(" · ")
                                     if (meta.isNotBlank()) {
                                         Text(
@@ -386,7 +386,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 IconButton(onClick = { memory.deleteLearnedSkill(sk.id) }) {
                                     Icon(
                                         imageVector = SkydiveIcons.DeleteOutline,
-                                        contentDescription = "Hapus Skill",
+                                        contentDescription = "Delete skill",
                                         tint = ext.textSecondary
                                     )
                                 }
@@ -401,7 +401,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                     item(key = "playbooks_empty") {
                         MinimalCard {
                             Text(
-                                text = "Belum ada Playbook UI aplikasi tersimpan.",
+                                text = "No app UI playbooks saved yet.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.textSecondary
                             )
@@ -430,7 +430,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 IconButton(onClick = { memory.deleteAppPlaybook(pb.packageName) }) {
                                     Icon(
                                         imageVector = SkydiveIcons.DeleteOutline,
-                                        contentDescription = "Hapus Playbook",
+                                        contentDescription = "Delete playbook",
                                         tint = ext.textSecondary
                                     )
                                 }
@@ -456,7 +456,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Otak Sementara (Catatan 1 Jam)",
+                                    text = "Working notes (1 hour)",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = SkydiveColors.Sky
                                 )
@@ -466,7 +466,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                         workingNotesVersion++
                                     }
                                 ) {
-                                    Text("Bersihkan", color = SkydiveColors.Rose, fontSize = 12.sp)
+                                    Text("Clear", color = SkydiveColors.Rose, fontSize = 12.sp)
                                 }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
@@ -490,12 +490,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Ringkasan Sesi Otomatis (${sessionSummaries.size})",
+                                text = "Automatic session summaries (${sessionSummaries.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             TextButton(onClick = { confirmClearSummaries = true }) {
-                                Text("Bersihkan Ringkasan", color = SkydiveColors.Rose, fontSize = 12.sp)
+                                Text("Clear summaries", color = SkydiveColors.Rose, fontSize = 12.sp)
                             }
                         }
                     }
@@ -528,12 +528,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Riwayat Tugas",
+                                text = "Task history",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             TextButton(onClick = { confirmClearHistory = true }) {
-                                Text("Bersihkan Riwayat")
+                                Text("Clear history")
                             }
                         }
                     }
@@ -542,7 +542,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                     item(key = "history_empty") {
                         MinimalCard {
                             Text(
-                                text = "Belum ada riwayat tugas atau ringkasan sesi. Setiap aksi & ringkasan sesi Sky akan tampil rapi di sini.",
+                                text = "No task history or session summaries yet. Sky actions and summaries will appear here.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.textSecondary
                             )
@@ -558,7 +558,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             ) {
                                 TierPill(rec.dominantTier)
                                 Text(
-                                    text = "${rec.stepsCount} langkah · ${String.format(Locale.US, "%.2fs", rec.totalLatencyMs / 1000f)} · ${formatIdrEstimate(rec.estimatedCostUsd)}",
+                                    text = "${rec.stepsCount} steps · ${String.format(Locale.US, "%.2fs", rec.totalLatencyMs / 1000f)} · ${formatIdrEstimate(rec.estimatedCostUsd)}",
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = ext.textSecondary

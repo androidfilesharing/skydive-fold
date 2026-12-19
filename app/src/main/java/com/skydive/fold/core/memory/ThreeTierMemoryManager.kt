@@ -607,14 +607,14 @@ class ThreeTierMemoryManager(
             val appShort = s.appPackage.substringAfterLast('.').takeIf { it.isNotBlank() }
             if (appShort != null) "${s.name} [$appShort]" else s.name
         }
-        return "\nDAFTAR JUDUL SKILL TERSIMPAN (${_skills.value.size} total; panggil recall_skill jika perlu detail): $titles\n"
+        return "\nSAVED SKILL TITLES (${_skills.value.size} total; call recall_skill for details): $titles\n"
     }
 
     fun formatSkillsForApp(packageName: String, limit: Int = 5): String {
         val matched = findRelevantSkills(activePackage = packageName, limit = limit)
         if (matched.isEmpty()) return ""
         return buildString {
-            appendLine("Skill Tersimpan untuk Aplikasi Ini:")
+            appendLine("Saved skills for this app:")
             matched.forEach { s ->
                 appendLine("- [${s.name}]: ${s.steps}")
             }

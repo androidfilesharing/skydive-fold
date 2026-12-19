@@ -82,14 +82,11 @@ fun HomeScreen(
     val effectivePermissions = permissions.copy(accessibilityGranted = accessibilityConnected)
     val homeMood = SkyMood.resolve(uiState.phase, liveState.status, false)
     val brainBadge = buildString {
+        append(config.provider.label)
         if (liveState.isActive && liveState.transport.badge.isNotBlank()) {
-            append("Gemini Live · ${liveState.transport.badge}")
-        } else if (config.enableLiveWebRtc) {
-            append("Gemini Live WebRTC")
-        } else {
-            append("Gemini Live WS")
+            append(" · ${liveState.transport.badge}")
         }
-        if (projectionActive) append(" · Layar")
+        if (projectionActive) append(" · Screen")
     }
 
     Column(
@@ -112,7 +109,7 @@ fun HomeScreen(
                 )
                 Text(
                     text = buildString {
-                        append("Pure Gemini Live · 2-Jari Multi-Touch")
+                        append("Multi-provider agent · 2-finger multi-touch")
                         if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku")
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -128,9 +125,9 @@ fun HomeScreen(
         SkyStorybookPortraitCard(
             mood = homeMood,
             statusTitle = when {
-                liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Siap" -> liveState.aiTranscript
-                liveState.isActive -> "Live aktif — bicara langsung atau ketuk Orb untuk menyela"
-                !config.hasGeminiLiveReady -> "Isi Gemini API Key di Setelan untuk mulai ngobrol Live"
+                liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Ready" -> liveState.aiTranscript
+                liveState.isActive -> "Live is on — speak or tap the Orb to interrupt"
+                !config.hasCloudCredentials -> "Add an API key in Settings to start"
                 else -> homeMood.greetingBubble
             },
             brainLabel = brainBadge
@@ -139,7 +136,7 @@ fun HomeScreen(
         HeroControlCard(
             orbVisible = orbVisible,
             liveActive = liveState.isActive,
-            liveReady = config.hasGeminiLiveReady,
+            liveReady = config.hasCloudCredentials || config.hasGeminiLiveReady,
             readyToLaunch = effectivePermissions.accessibilityGranted,
             hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
             mode = uiState.mode,
@@ -216,15 +213,15 @@ private fun HeroControlCard(
                 Column {
                     Text(
                         text = when {
-                            liveActive -> "Skydive Live Aktif"
-                            orbVisible -> "Skydive Orb Siap"
-                            else -> "Siap Mengudara"
+                            liveActive -> "Skydive Live is on"
+                            orbVisible -> "Skydive Orb is ready"
+                            else -> "Ready"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "1 ketuk Orb langsung nyalakan Live di aplikasi mana saja",
+                        text = "One Orb tap starts Live in any app",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.textSecondary
                     )
@@ -246,10 +243,10 @@ private fun HeroControlCard(
                 .background(ext.surfaceElevated)
                 .padding(4.dp)
         ) {
-            ModeSegmentButton("Action", "Kontrol langsung", SkydiveIcons.TouchApp, mode == AgentMode.ACTION, Modifier.weight(1f)) {
+            ModeSegmentButton("Action", "Direct control", SkydiveIcons.TouchApp, mode == AgentMode.ACTION, Modifier.weight(1f)) {
                 onModeChange(AgentMode.ACTION)
             }
-            ModeSegmentButton("Guidance", "Sorotan panduan", SkydiveIcons.Visibility, mode == AgentMode.GUIDANCE, Modifier.weight(1f)) {
+            ModeSegmentButton("Guidance", "Guided highlight", SkydiveIcons.Visibility, mode == AgentMode.GUIDANCE, Modifier.weight(1f)) {
                 onModeChange(AgentMode.GUIDANCE)
             }
         }
@@ -270,7 +267,7 @@ private fun HeroControlCard(
                 Icon(if (liveActive) SkydiveIcons.Stop else SkydiveIcons.Mic, contentDescription = null, modifier = Modifier.size(19.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (liveActive) "Hentikan Skydive Live" else "Mulai Skydive Live",
+                    text = if (liveActive) "Stop Skydive Live" else "Start Skydive Live",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 )
@@ -294,9 +291,9 @@ private fun HeroControlCard(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = when {
-                    orbVisible -> "Sembunyikan Skydive Orb"
-                    readyToLaunch -> "Tampilkan Skydive Orb"
-                    else -> "Aktifkan Aksesibilitas Dulu"
+                    orbVisible -> "Hide Skydive Orb"
+                    readyToLaunch -> "Show Skydive Orb"
+                    else -> "Turn on Accessibility first"
                 },
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.5.sp
@@ -315,7 +312,7 @@ private fun HeroControlCard(
                 Icon(SkydiveIcons.Security, contentDescription = null, tint = SkydiveColors.Amber, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (hardwareShortcutActive) "Mode m-Banking (Pintasan Fisik Siap)" else "Mode m-Banking (Jeda 1-Ketuk)",
+                    text = if (hardwareShortcutActive) "Banking Safe Mode (hardware shortcut ready)" else "Banking Safe Mode (one-tap pause)",
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.5.sp,
                     maxLines = 1
@@ -336,13 +333,13 @@ private fun HeroControlCard(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "Tempel Gemini API Key di Setelan untuk mengaktifkan Skydive Live.",
+                    text = "Add an API key in Settings to enable Skydive.",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Atur", color = SkydiveColors.Amber, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                Text("Open", color = SkydiveColors.Amber, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
             }
         }
     }
@@ -384,27 +381,27 @@ private fun ReadinessChecklistCard(
     onRequestNotifPermission: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Kesiapan Perangkat")
+        SectionLabel("Device readiness")
         MinimalCard {
             PermissionRow(
                 icon = SkydiveIcons.AccessibilityNew,
-                title = "Layanan Aksesibilitas",
-                subtitle = "Kontrol 1-jari & 2-jari multi-touch + Floating Orb",
+                title = "Accessibility service",
+                subtitle = "One-finger and two-finger control plus the floating Orb",
                 granted = permissions.accessibilityGranted,
                 onClick = onOpenAccessibilitySettings
             )
             PermissionRow(
                 icon = SkydiveIcons.Mic,
-                title = "Akses Mikrofon",
-                subtitle = "Suara 2-arah Gemini Live langsung dari Orb di aplikasi apa saja",
+                title = "Microphone access",
+                subtitle = "Two-way Live voice from the Orb in any app",
                 granted = permissions.micGranted,
                 onClick = onRequestMicPermission
             )
             if (!permissions.notificationsGranted) {
                 PermissionRow(
                     icon = SkydiveIcons.Info,
-                    title = "Izin Notifikasi",
-                    subtitle = "Agar layanan Live & Mode m-Banking stabil di Android 16",
+                    title = "Notification permission",
+                    subtitle = "Keeps Live and Banking Safe Mode stable on Android 16",
                     granted = false,
                     onClick = onRequestNotifPermission
                 )
@@ -418,14 +415,14 @@ private fun ReadinessChecklistCard(
 private fun QuickExamplesCard(onRunCommand: (String) -> Unit) {
     val ext = LocalSkydiveColors.current
     val samples = listOf(
-        "Naikkan volume",
-        "Nyalakan senter",
-        "Cek penyimpanan",
-        "Hitung 150rb kali 15",
-        "Cari kopi terdekat di Maps"
+        "Turn up the volume",
+        "Turn on the flashlight",
+        "Check storage",
+        "Calculate 150000 times 15",
+        "Find nearby coffee on Maps"
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Coba Cepat (Layer 0 · Rp 0)")
+        SectionLabel("Quick try (Layer 0)")
         MinimalCard {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

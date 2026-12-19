@@ -23,13 +23,15 @@ class QuickUtilityAndStressTest {
     fun quickUtilityHandlesEdgeCasesAndRejectsInvalidOrNonMathInputs() {
         assertEquals("100 + 50 × 2 = 200", QuickUtilityEngine.tryEvaluate("100 + 50 * 2"))
         assertEquals("(100 + 50) × 2 = 300", QuickUtilityEngine.tryEvaluate("(100 + 50) * 2"))
-        assertEquals("2 ^ 10 = 1.024", QuickUtilityEngine.tryEvaluate("hitung 2 pangkat 10"))
-        assertEquals("1500000 ÷ 3 = 500.000", QuickUtilityEngine.tryEvaluate("berapa 1,5 juta dibagi 3"))
+        assertEquals("2 ^ 10 = 1,024", QuickUtilityEngine.tryEvaluate("hitung 2 pangkat 10"))
+        assertEquals("1500000 ÷ 3 = 500,000", QuickUtilityEngine.tryEvaluate("berapa 1,5 juta dibagi 3"))
         assertEquals("-40 °F = -40 °C", QuickUtilityEngine.tryEvaluate("-40 fahrenheit ke celcius"))
         assertEquals("0 °C = 32 °F", QuickUtilityEngine.tryEvaluate("0 celcius ke fahrenheit"))
-        assertEquals("3 jam = 180 menit", QuickUtilityEngine.tryEvaluate("3 jam ke menit"))
-        assertEquals("1 TB = 1.024 GB", QuickUtilityEngine.tryEvaluate("1 tb ke gb"))
-        assertEquals("2,5 kg = 2.500 g", QuickUtilityEngine.tryEvaluate("2,5 kg ke gram"))
+        assertEquals("3 hour = 180 minute", QuickUtilityEngine.tryEvaluate("3 jam ke menit"))
+        assertEquals("3 hour = 180 minute", QuickUtilityEngine.tryEvaluate("3 hours to minutes"))
+        assertEquals("1 TB = 1,024 GB", QuickUtilityEngine.tryEvaluate("1 tb ke gb"))
+        assertEquals("2.5 kg = 2,500 g", QuickUtilityEngine.tryEvaluate("2,5 kg ke gram"))
+        assertEquals("150000 × 15 = 2,250,000", QuickUtilityEngine.tryEvaluate("calculate 150000 times 15"))
 
         // Division by zero & phone numbers & calculator-app requests must return null cleanly
         assertNull(QuickUtilityEngine.tryEvaluate("100 dibagi 0"))

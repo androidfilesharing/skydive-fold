@@ -170,16 +170,23 @@ class MainActivity : ComponentActivity() {
                         .filterIsInstance<FoldingFeature>()
                         .firstOrNull()
                     val isHalfOpened = folding?.state == FoldingFeature.State.HALF_OPENED
+                    val hinge = folding?.bounds
                     if (isInMultiWindowMode) {
                         // In split-screen / pop-up mode, NEVER overwrite full physical display bounds!
-                        SkydiveApp.instance.foldDisplayManager.updatePostureOnly(isHalfOpened)
+                        SkydiveApp.instance.foldDisplayManager.updatePostureOnly(
+                            isHalfOpened = isHalfOpened,
+                            hasFoldingFeature = folding != null
+                        )
                     } else {
                         val bounds = windowManager.maximumWindowMetrics.bounds
                         SkydiveApp.instance.foldDisplayManager.updateMetrics(
                             widthPx = bounds.width(),
                             heightPx = bounds.height(),
                             densityDpi = resources.configuration.densityDpi,
-                            isHalfOpened = isHalfOpened
+                            isHalfOpened = isHalfOpened,
+                            hasFoldingFeature = folding != null,
+                            hingeCenterXPx = hinge?.centerX(),
+                            hingeCenterYPx = hinge?.centerY()
                         )
                     }
                 }
@@ -244,8 +251,8 @@ private fun SkydiveRootApp(
 
     val navItems = listOf(
         Triple(0, "Control", SkydiveIcons.AutoAwesome),
-        Triple(1, "Memori", SkydiveIcons.Psychology),
-        Triple(2, "Setelan", SkydiveIcons.Tune)
+        Triple(1, "Memory", SkydiveIcons.Psychology),
+        Triple(2, "Settings", SkydiveIcons.Tune)
     )
 
     if (isExpanded) {

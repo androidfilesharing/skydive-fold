@@ -28,12 +28,12 @@ import rikka.shizuku.Shizuku
 import java.io.ByteArrayOutputStream
 
 enum class ShizukuStatus(val label: String) {
-    DISABLED("Dimatikan"),
-    NOT_INSTALLED("Belum Terpasang"),
-    STOPPED("Shizuku Belum Aktif"),
-    PERMISSION_REQUIRED("Perlu Izin Shizuku"),
-    CONNECTING("Menghubungkan..."),
-    READY("Aktif (Mode Turbo)")
+    DISABLED("Off"),
+    NOT_INSTALLED("Not installed"),
+    STOPPED("Shizuku is not running"),
+    PERMISSION_REQUIRED("Shizuku permission needed"),
+    CONNECTING("Connecting..."),
+    READY("Ready")
 }
 
 /**
@@ -241,7 +241,11 @@ class ShizukuBridge(
     private fun activeServiceOrNull(activePackage: String = ""): ISkydiveShellService? {
         if (!configStore.config.value.enableShizukuBackend) return null
         if (isBankingPrivacyActive) return null
-        if (activePackage.isNotBlank() && BankingAppDetector.isBankingOrWalletApp(activePackage)) {
+        if (activePackage.isNotBlank() && BankingAppDetector.isBankingOrWalletApp(
+                activePackage,
+                configStore.config.value.extraSensitivePackageSet
+            )
+        ) {
             Log.w(TAG, "Shizuku privacy exclusion: refused privileged op on banking app $activePackage")
             return null
         }
@@ -348,89 +352,89 @@ class ShizukuBridge(
 
     suspend fun setBrightnessPercent(percent: Int): Boolean {
         val level = ((percent.coerceIn(1, 100) / 100f) * 255f).toInt().coerceIn(4, 255)
-        val r1 = runAllowed(arrayOf("settings", "put", "system", "screen_brightness_mode", "0"))
-        val r2 = runAllowed(arrayOf("settings", "put", "system", "screen_brightness", level.toString()))
+        val r1 = runNamed(ShizukuCommandValidator.NamedOperation.SET_BRIGHTNESS_MODE_MANUAL)
+        val r2 = runNamed(ShizukuCommandValidator.NamedOperation.SET_BRIGHTNESS_LEVEL, listOf(level.toString()))
         return r1 != null && !r1.startsWith("ERR:") && r2 != null && !r2.startsWith("ERR:")
     }
 
     suspend fun getBrightnessPercent(): Int? {
-        val raw = runAllowed(arrayOf("settings", "get", "system", "screen_brightness")) ?: return null
+        val raw = runNamed(ShizukuCommandValidator.NamedOperation.GET_BRIGHTNESS_LEVEL) ?: return null
         val v = raw.trim().toIntOrNull() ?: return null
         return ((v / 255f) * 100f).toInt().coerceIn(0, 100)
     }
 
     suspend fun setAutoRotate(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("settings", "put", "system", "accelerometer_rotation", if (enabled) "1" else "0"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_AUTO_ROTATE, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setWifiEnabled(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("cmd", "wifi", "set-wifi-enabled", if (enabled) "enabled" else "disabled"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_WIFI, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setBluetoothEnabled(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("cmd", "bluetooth_manager", if (enabled) "enable" else "disable"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_BLUETOOTH, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setMobileDataEnabled(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("svc", "data", if (enabled) "enable" else "disable"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_MOBILE_DATA, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setAirplaneMode(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("cmd", "connectivity", "airplane-mode", if (enabled) "enable" else "disable"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_AIRPLANE, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setDndEnabled(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("cmd", "notification", "set_dnd", if (enabled) "on" else "off"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_DND, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun setDarkModeEnabled(enabled: Boolean): Boolean {
-        val r = runAllowed(arrayOf("cmd", "uimode", "night", if (enabled) "yes" else "no"))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.SET_DARK_MODE, listOf(enabled.toString()))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun dispatchMediaCommand(action: String): Boolean {
         // action: play-pause | next | previous
-        val r = runAllowed(arrayOf("cmd", "media_session", "dispatch", action))
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.MEDIA_DISPATCH, listOf(action))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun launchPackageViaAm(packageName: String): Boolean {
         val clean = packageName.trim()
         if (clean.isBlank() || !Regex("^[a-zA-Z0-9._]+$").matches(clean)) return false
-        val r = runAllowed(
-            arrayOf("am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", clean)
-        )
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.LAUNCH_PACKAGE, listOf(clean))
         return r != null && !r.startsWith("ERR:")
     }
 
     suspend fun launchUriViaAm(uri: String, packageName: String? = null): Boolean {
         val cleanUri = uri.trim()
-        if (cleanUri.isBlank()) return false
-        val args = buildList {
-            add("am"); add("start"); add("-a"); add("android.intent.action.VIEW"); add("-d"); add(cleanUri)
-            if (!packageName.isNullOrBlank() && Regex("^[a-zA-Z0-9._]+$").matches(packageName)) {
-                add("-p"); add(packageName)
-            }
-        }.toTypedArray()
-        val r = runAllowed(args)
+        if (!ShizukuCommandValidator.isSafeLaunchUri(cleanUri)) return false
+        val params = buildList {
+            add(cleanUri)
+            if (!packageName.isNullOrBlank()) add(packageName)
+        }
+        val r = runNamed(ShizukuCommandValidator.NamedOperation.LAUNCH_URI, params)
         return r != null && !r.startsWith("ERR:")
     }
 
-    private suspend fun runAllowed(args: Array<String>, timeoutMs: Int = 2_000): String? =
-        withContext(Dispatchers.IO) {
-            val svc = activeServiceOrNull() ?: return@withContext null
-            withTimeoutOrNull(timeoutMs.toLong() + 400L) {
-                runCatching { svc.runAllowedCommand(args, timeoutMs) }
-                    .onFailure { handleRemoteFailure(it) }
-                    .getOrNull()
-            }
+    private suspend fun runNamed(
+        operation: ShizukuCommandValidator.NamedOperation,
+        params: List<String> = emptyList(),
+        timeoutMs: Int = 2_000
+    ): String? = withContext(Dispatchers.IO) {
+        if (ShizukuCommandValidator.validateNamedOperation(operation.name, params) == null) return@withContext null
+        val svc = activeServiceOrNull() ?: return@withContext null
+        withTimeoutOrNull(timeoutMs.toLong() + 400L) {
+            runCatching { svc.runNamedOperation(operation.name, params.toTypedArray(), timeoutMs) }
+                .onFailure { handleRemoteFailure(it) }
+                .getOrNull()
         }
+    }
 
     private fun handleRemoteFailure(e: Throwable) {
         Log.w(TAG, "Shizuku IPC error: ${e.message}")

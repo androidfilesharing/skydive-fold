@@ -2,6 +2,7 @@ package com.skydive.fold.core.config
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.skydive.fold.core.llm.LlmProviderKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,28 +16,30 @@ enum class AgentMode(val label: String) {
 enum class ThemePreference(val label: String) {
     DARK("Obsidian Dark"),
     LIGHT("Cloud Light"),
-    SYSTEM("Ikuti Sistem")
+    SYSTEM("Follow system")
 }
 
 /**
- * Skydive Fold 4.0 — Pure Single-Engine Configuration:
- * - Layer 0: Instant Local Fast-Path (Rp 0, <0.2s)
- * - Layer 1: Single-Connection Google Gemini Live (WebRTC primary + Bidi WebSocket seamless fallback)
- * Zero multi-provider / Split-Brain / DeepBrain / NPU bloat.
+ * Provider-agnostic configuration for Skydive Fold.
+ * Confirmation and privacy redaction are independent toggles.
  */
 data class AgentConfig(
+    val provider: LlmProviderKind = LlmProviderKind.GEMINI,
     val geminiApiKey: String = "",
     val customGeminiModel: String = "",
-    // Layer 0: Local deterministic fast-path (Rp 0, <0.2s)
+    val openaiApiKey: String = "",
+    val openaiBaseUrl: String = LlmProviderKind.OPENAI_COMPATIBLE.defaultBaseUrl,
+    val openaiModel: String = LlmProviderKind.OPENAI_COMPATIBLE.defaultModel,
+    val anthropicApiKey: String = "",
+    val anthropicBaseUrl: String = LlmProviderKind.ANTHROPIC.defaultBaseUrl,
+    val anthropicModel: String = LlmProviderKind.ANTHROPIC.defaultModel,
     val enableFastPath: Boolean = true,
-    // Single-Engine Gemini Live (WebRTC primary + seamless Bidi WS fallback)
     val enableLiveWebRtc: Boolean = true,
     val geminiLiveVoice: String = "Aoede",
-    // UX, 2-Finger Cursor & Safety
     val defaultMode: AgentMode = AgentMode.ACTION,
     val confirmSensitiveActions: Boolean = true,
-    val confirmCountdownSeconds: Int = 3,
-    val speechLanguage: String = "id-ID",
+    val confirmCountdownSeconds: Int = 0,
+    val speechLanguage: String = "en-US",
     val speakReplies: Boolean = false,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val enablePrivacyRedaction: Boolean = true,
@@ -44,30 +47,59 @@ data class AgentConfig(
     val enableWakeWord: Boolean = true,
     val requireProjectionOnWakeWord: Boolean = true,
     val autoDuckMediaDuringLive: Boolean = true,
-    val enableShizukuBackend: Boolean = true,
+    val enableShizukuBackend: Boolean = false,
     val enableMediaProjectionVision: Boolean = true,
-    val enableWindowOnlyScreenshot: Boolean = true
+    val enableWindowOnlyScreenshot: Boolean = true,
+    val extraSensitivePackages: String = ""
 ) {
+    val extraSensitivePackageSet: Set<String>
+        get() = extraSensitivePackages.split(',', '\n', ';')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
     val hasGeminiLiveReady: Boolean
-        get() = geminiApiKey.trim().isNotBlank()
+        get() = provider == LlmProviderKind.GEMINI && geminiApiKey.trim().isNotBlank()
 
     val hasCloudCredentials: Boolean
-        get() = geminiApiKey.trim().isNotBlank()
+        get() = activeApiKey.isNotBlank()
 
     val activeApiKey: String
-        get() = geminiApiKey.trim()
+        get() = when (provider) {
+            LlmProviderKind.GEMINI -> geminiApiKey.trim()
+            LlmProviderKind.OPENAI_COMPATIBLE -> openaiApiKey.trim()
+            LlmProviderKind.ANTHROPIC -> anthropicApiKey.trim()
+        }
+
+    val activeBaseUrl: String
+        get() = when (provider) {
+            LlmProviderKind.GEMINI -> GEMINI_BASE_URL
+            LlmProviderKind.OPENAI_COMPATIBLE -> openaiBaseUrl.trim().ifBlank { LlmProviderKind.OPENAI_COMPATIBLE.defaultBaseUrl }
+            LlmProviderKind.ANTHROPIC -> anthropicBaseUrl.trim().ifBlank { LlmProviderKind.ANTHROPIC.defaultBaseUrl }
+        }
 
     val activeClassicModelId: String
-        get() {
-            val custom = customGeminiModel.trim()
-            if (custom.isEmpty() || looksLikeApiKey(custom) || isRetiredGeminiModel(custom)) {
-                return DEFAULT_CLASSIC_MODEL
+        get() = when (provider) {
+            LlmProviderKind.GEMINI -> {
+                val custom = customGeminiModel.trim()
+                if (custom.isEmpty() || looksLikeApiKey(custom) || isRetiredGeminiModel(custom)) {
+                    DEFAULT_CLASSIC_MODEL
+                } else {
+                    custom
+                }
             }
-            return custom
+            LlmProviderKind.OPENAI_COMPATIBLE -> openaiModel.trim().ifBlank { LlmProviderKind.OPENAI_COMPATIBLE.defaultModel }
+            LlmProviderKind.ANTHROPIC -> anthropicModel.trim().ifBlank { LlmProviderKind.ANTHROPIC.defaultModel }
         }
 
     val customModelLooksLikeKey: Boolean
-        get() = looksLikeApiKey(customGeminiModel.trim())
+        get() = looksLikeApiKey(
+            when (provider) {
+                LlmProviderKind.GEMINI -> customGeminiModel.trim()
+                LlmProviderKind.OPENAI_COMPATIBLE -> openaiModel.trim()
+                LlmProviderKind.ANTHROPIC -> anthropicModel.trim()
+            }
+        )
 
     companion object {
         const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -108,8 +140,24 @@ class AgentConfigStore(context: Context) {
         val cached = cipherCache[prefKey]
         if (cached != null && cached.first == plaintext) return cached.second
         val enc = KeystoreSecretBox.encrypt(plaintext)
+        if (enc.isBlank() || !KeystoreSecretBox.isEncrypted(enc)) {
+            // Fail closed: never persist plaintext API keys.
+            return if (KeystoreSecretBox.isEncrypted(existingRaw)) existingRaw else ""
+        }
         cipherCache[prefKey] = plaintext to enc
         return enc
+    }
+
+    private fun decryptKey(prefKey: String): Pair<String, String> {
+        val raw = prefs.getString(prefKey, "") ?: ""
+        val dec = KeystoreSecretBox.decryptOrNull(raw)
+        if (dec == null) hadTransientDecryptFailure = true
+        val loaded = dec.orEmpty().also {
+            if (it.isNotBlank() && KeystoreSecretBox.isEncrypted(raw)) {
+                cipherCache[prefKey] = it to raw
+            }
+        }
+        return raw to loaded
     }
 
     private fun load(): AgentConfig {
@@ -121,15 +169,16 @@ class AgentConfigStore(context: Context) {
             ThemePreference.valueOf(prefs.getString("theme_pref", ThemePreference.DARK.name)!!)
         }.getOrDefault(ThemePreference.DARK)
 
-        val rawGeminiKey = prefs.getString("gemini_key", "") ?: ""
-        val decGemini = KeystoreSecretBox.decryptOrNull(rawGeminiKey)
-        hadTransientDecryptFailure = (decGemini == null)
+        val provider = runCatching {
+            LlmProviderKind.valueOf(prefs.getString("llm_provider", LlmProviderKind.GEMINI.name)!!)
+        }.getOrDefault(LlmProviderKind.GEMINI)
 
-        var loadedGeminiKey = decGemini.orEmpty().also {
-            if (it.isNotBlank() && KeystoreSecretBox.isEncrypted(rawGeminiKey)) {
-                cipherCache["gemini_key"] = it to rawGeminiKey
-            }
-        }
+        hadTransientDecryptFailure = false
+        val (rawGeminiKey, loadedGeminiKeyStart) = decryptKey("gemini_key")
+        val (_, loadedOpenAi) = decryptKey("openai_key")
+        val (_, loadedAnthropic) = decryptKey("anthropic_key")
+        var loadedGeminiKey = loadedGeminiKeyStart
+
         var loadedCustomModel = prefs.getString("custom_model_GEMINI", "")
             ?.ifBlank { prefs.getString("custom_model", "") ?: "" }
             .orEmpty()
@@ -157,15 +206,26 @@ class AgentConfigStore(context: Context) {
         }
 
         val configObj = AgentConfig(
+            provider = provider,
             geminiApiKey = loadedGeminiKey,
             customGeminiModel = loadedCustomModel,
+            openaiApiKey = loadedOpenAi,
+            openaiBaseUrl = prefs.getString("openai_base_url", LlmProviderKind.OPENAI_COMPATIBLE.defaultBaseUrl)
+                ?: LlmProviderKind.OPENAI_COMPATIBLE.defaultBaseUrl,
+            openaiModel = prefs.getString("openai_model", LlmProviderKind.OPENAI_COMPATIBLE.defaultModel)
+                ?: LlmProviderKind.OPENAI_COMPATIBLE.defaultModel,
+            anthropicApiKey = loadedAnthropic,
+            anthropicBaseUrl = prefs.getString("anthropic_base_url", LlmProviderKind.ANTHROPIC.defaultBaseUrl)
+                ?: LlmProviderKind.ANTHROPIC.defaultBaseUrl,
+            anthropicModel = prefs.getString("anthropic_model", LlmProviderKind.ANTHROPIC.defaultModel)
+                ?: LlmProviderKind.ANTHROPIC.defaultModel,
             enableFastPath = prefs.getBoolean("enable_fast_path", true),
             enableLiveWebRtc = prefs.getBoolean("enable_live_webrtc", true),
             geminiLiveVoice = prefs.getString("gemini_live_voice", "Aoede") ?: "Aoede",
             defaultMode = mode,
             confirmSensitiveActions = prefs.getBoolean("confirm_sensitive", true),
-            confirmCountdownSeconds = prefs.getInt("confirm_countdown", 3),
-            speechLanguage = prefs.getString("speech_lang", "id-ID") ?: "id-ID",
+            confirmCountdownSeconds = 0,
+            speechLanguage = prefs.getString("speech_lang", "en-US") ?: "en-US",
             speakReplies = prefs.getBoolean("speak_replies", false),
             themePreference = theme,
             enablePrivacyRedaction = prefs.getBoolean("enable_privacy_redaction", true),
@@ -173,9 +233,10 @@ class AgentConfigStore(context: Context) {
             enableWakeWord = loadedWakeWord,
             requireProjectionOnWakeWord = prefs.getBoolean("require_projection_on_wake_word", true),
             autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
-            enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
+            enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", false),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
-            enableWindowOnlyScreenshot = prefs.getBoolean("enable_window_only_screenshot", true)
+            enableWindowOnlyScreenshot = prefs.getBoolean("enable_window_only_screenshot", true),
+            extraSensitivePackages = prefs.getString("extra_sensitive_packages", "") ?: ""
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -183,15 +244,22 @@ class AgentConfigStore(context: Context) {
 
     private fun save(c: AgentConfig) {
         prefs.edit()
-            .putInt("prefs_version", 6)
+            .putInt("prefs_version", 7)
+            .putString("llm_provider", c.provider.name)
             .putString("gemini_key", encryptCached("gemini_key", c.geminiApiKey, prefs.getString("gemini_key", "") ?: ""))
+            .putString("openai_key", encryptCached("openai_key", c.openaiApiKey, prefs.getString("openai_key", "") ?: ""))
+            .putString("anthropic_key", encryptCached("anthropic_key", c.anthropicApiKey, prefs.getString("anthropic_key", "") ?: ""))
             .putString("custom_model_GEMINI", c.customGeminiModel)
+            .putString("openai_base_url", c.openaiBaseUrl)
+            .putString("openai_model", c.openaiModel)
+            .putString("anthropic_base_url", c.anthropicBaseUrl)
+            .putString("anthropic_model", c.anthropicModel)
             .putBoolean("enable_fast_path", c.enableFastPath)
             .putBoolean("enable_live_webrtc", c.enableLiveWebRtc)
             .putString("gemini_live_voice", c.geminiLiveVoice)
             .putString("default_mode", c.defaultMode.name)
             .putBoolean("confirm_sensitive", c.confirmSensitiveActions)
-            .putInt("confirm_countdown", c.confirmCountdownSeconds)
+            .putInt("confirm_countdown", 0)
             .putString("speech_lang", c.speechLanguage)
             .putBoolean("speak_replies", c.speakReplies)
             .putString("theme_pref", c.themePreference.name)
@@ -203,6 +271,7 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_shizuku_backend", c.enableShizukuBackend)
             .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)
             .putBoolean("enable_window_only_screenshot", c.enableWindowOnlyScreenshot)
+            .putString("extra_sensitive_packages", c.extraSensitivePackages)
             .apply()
     }
 }

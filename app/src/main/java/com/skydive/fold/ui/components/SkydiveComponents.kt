@@ -127,7 +127,7 @@ fun PermissionRow(
     title: String,
     subtitle: String,
     granted: Boolean,
-    actionLabel: String = "Aktifkan",
+    actionLabel: String = "Enable",
     onClick: () -> Unit
 ) {
     val ext = LocalSkydiveColors.current
@@ -175,7 +175,7 @@ fun PermissionRow(
         if (granted) {
             Icon(
                 imageVector = SkydiveIcons.CheckCircle,
-                contentDescription = "Aktif",
+                contentDescription = "Enabled",
                 tint = SkydiveColors.Emerald,
                 modifier = Modifier.size(22.dp)
             )
@@ -199,6 +199,5 @@ fun PermissionRow(
 }
 
 fun formatIdrEstimate(usd: Double): String {
-    val idr = (usd * 18_400.0).toLong()
-    return if (idr <= 0L) "Rp 0" else "Rp %,d".format(idr).replace(',', '.')
+    return if (usd <= 0.0) "$0.00" else String.format(java.util.Locale.US, "$%.4f", usd)
 }

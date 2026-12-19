@@ -114,14 +114,13 @@ class SkydiveShellUserService : ISkydiveShellService.Stub {
         return execExitZero(arrayOf("input", "text", safe), 2000)
     }
 
-    override fun runAllowedCommand(args: Array<String>?, timeoutMs: Int): String {
-        if (args.isNullOrEmpty()) return "ERR:EMPTY"
-        val bin = args[0].trim()
-        if (bin !in ALLOWED_BINARIES) {
-            return "ERR:DISALLOWED:$bin"
-        }
+    override fun runNamedOperation(operation: String?, params: Array<String>?, timeoutMs: Int): String {
+        val validated = ShizukuCommandValidator.validateNamedOperation(
+            operation.orEmpty(),
+            params?.toList().orEmpty()
+        ) ?: return "ERR:DISALLOWED"
         val safeTimeout = timeoutMs.coerceIn(500, 6000)
-        return execArgs(args, safeTimeout)
+        return execArgs(validated.args, safeTimeout)
     }
 
     private fun execExitZero(args: Array<String>, timeoutMs: Int): Boolean {
@@ -175,6 +174,6 @@ class SkydiveShellUserService : ISkydiveShellService.Stub {
 
     companion object {
         private const val TAG = "SkydiveShizukuSvc"
-        private val ALLOWED_BINARIES = setOf("settings", "cmd", "svc", "am", "input", "id")
+        // Named operations only; generic argv execution is rejected.
     }
 }

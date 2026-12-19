@@ -106,7 +106,7 @@ class VoiceController(private val context: Context) {
     ) {
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                onFatalError("Layanan suara tidak tersedia di perangkat.")
+                onFatalError("Speech services are not available on this device.")
                 return@post
             }
             activeLanguage = languageTag
@@ -165,7 +165,7 @@ class VoiceController(private val context: Context) {
         val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
         if (recognizer == null) {
             _handsFreeEnabled.value = false
-            fatalErrorCb?.invoke("Gagal menginisialisasi mikrofon.")
+            fatalErrorCb?.invoke("Could not initialize the microphone.")
             return
         }
         speechRecognizer = recognizer
@@ -199,7 +199,7 @@ class VoiceController(private val context: Context) {
                 when (error) {
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                         _handsFreeEnabled.value = false
-                        fatalErrorCb?.invoke("Izin mikrofon belum diberikan.")
+                        fatalErrorCb?.invoke("Microphone permission has not been granted.")
                     }
                     // Normal silence / timeout / busy in continuous hands-free mode -> silently re-arm!
                     SpeechRecognizer.ERROR_NO_MATCH,
@@ -218,7 +218,7 @@ class VoiceController(private val context: Context) {
                         consecutiveHardErrors++
                         if (consecutiveHardErrors >= 6) {
                             _handsFreeEnabled.value = false
-                            fatalErrorCb?.invoke("Pengenalan suara terganggu (error $error). Ketuk Orb untuk mencoba lagi.")
+                            fatalErrorCb?.invoke("Speech recognition was interrupted (error $error). Tap the Orb to try again.")
                         } else if (_handsFreeEnabled.value && !isPausedForAgent && !isSpeakingTts) {
                             val backoff = (1000L * (1L shl (consecutiveHardErrors - 1).coerceAtMost(3))).coerceAtMost(8000L)
                             scheduleRestart(backoff)

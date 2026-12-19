@@ -213,7 +213,7 @@ class GeminiWebRtcTransport(
                 "interactions HTTP ${createResp.first}: ${createResp.second.take(140)}"
             )
         }
-        Log.i(TAG, "POST /interactions ($model) OK: ${createResp.second.take(280)}")
+        Log.i(TAG, "POST /interactions ($model) OK")
 
         val createJson = runCatching { json.parseToJsonElement(createResp.second).jsonObject }.getOrNull()
             ?: return ConnectOutcome.FallbackToWebSocket("Invalid interactions JSON")
@@ -479,7 +479,7 @@ class GeminiWebRtcTransport(
         if (first != null && first.first in 200..299) {
             return@withContext extractAnswerSdp(first.second)
         }
-        Log.w(TAG, ":webrtc offer_sdp failed code=${first?.first} body=${first?.second?.take(180)}")
+        Log.w(TAG, ":webrtc offer_sdp failed code=${first?.first}")
 
         // Secondary fallback in case server variant expects {"sdp": "..."}
         val fallbackPayload = buildJsonObject { put("sdp", offerSdp) }.toString()
@@ -494,7 +494,7 @@ class GeminiWebRtcTransport(
         if (second != null && second.first in 200..299) {
             return@withContext extractAnswerSdp(second.second)
         }
-        Log.w(TAG, ":webrtc sdp fallback failed code=${second?.first} body=${second?.second?.take(180)}")
+        Log.w(TAG, ":webrtc sdp fallback failed code=${second?.first}")
         null
     }
 
@@ -538,7 +538,7 @@ class GeminiWebRtcTransport(
             ?: obj["type"]?.jsonPrimitive?.contentOrNull
             ?: ""
         if (eventType != "output.audio.append") {
-            Log.d(TAG, "WebRTC DC recv [$eventType]: ${raw.take(220)}")
+            Log.d(TAG, "WebRTC DC recv [$eventType]")
         }
 
         when (eventType) {
@@ -697,7 +697,7 @@ class GeminiWebRtcTransport(
     private fun dispatchFunctionCallFields(callId: String, name: String, args: JsonObject) {
         if (name.isBlank()) return
         if (callId.isNotBlank() && !dispatchedCallIds.add(callId)) return
-        Log.i(TAG, "WebRTC function_call: $name($args) callId=$callId")
+        Log.i(TAG, "WebRTC function_call: $name callId=$callId")
         callbacks.onFunctionCall(callId, name, args)
     }
 
@@ -816,8 +816,9 @@ class GeminiWebRtcTransport(
             val h = (source.height / 2 * 2).coerceAtLeast(160)
             if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
         }
+        val redacted = SetOfMarkRenderer.redactBitmapIfEnabled(scaled)
         // Apply 4-edge 0..1000 calibration ticks so WebRTC live tap_xy/drag_xy avoids Y-axis parallax drift.
-        val annotated = SetOfMarkRenderer.renderWithNormalizedRuler(scaled)
+        val annotated = SetOfMarkRenderer.renderWithNormalizedRuler(redacted)
         try {
             val i420 = bitmapToI420(annotated)
             val frame = VideoFrame(i420, 0, SystemClock.elapsedRealtimeNanos())
@@ -830,7 +831,8 @@ class GeminiWebRtcTransport(
                 frame.release()
             }
         } finally {
-            if (annotated !== scaled && annotated !== source) annotated.recycle()
+            if (annotated !== redacted && annotated !== scaled && annotated !== source) annotated.recycle()
+            if (redacted !== scaled && redacted !== source) redacted.recycle()
             if (scaled !== source) scaled.recycle()
         }
     }

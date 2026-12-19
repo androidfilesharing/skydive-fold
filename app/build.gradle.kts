@@ -30,11 +30,37 @@ android {
         noCompress += listOf("onnx")
     }
 
+    val releaseStoreFile = (project.findProperty("SKYDRIVE_RELEASE_STORE_FILE") as String?)
+        ?: System.getenv("SKYDRIVE_RELEASE_STORE_FILE")
+    val releaseStorePassword = (project.findProperty("SKYDRIVE_RELEASE_STORE_PASSWORD") as String?)
+        ?: System.getenv("SKYDRIVE_RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = (project.findProperty("SKYDRIVE_RELEASE_KEY_ALIAS") as String?)
+        ?: System.getenv("SKYDRIVE_RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = (project.findProperty("SKYDRIVE_RELEASE_KEY_PASSWORD") as String?)
+        ?: System.getenv("SKYDRIVE_RELEASE_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

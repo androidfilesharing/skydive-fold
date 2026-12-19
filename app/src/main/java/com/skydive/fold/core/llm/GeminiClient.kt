@@ -261,7 +261,7 @@ class GeminiClient(
 
             if (fallbackText.isBlank()) {
                 val reason = finishReason.ifBlank { "EMPTY" }
-                throw IOException("Gemini ($cleanModel) mengembalikan respons kosong ($reason)")
+                throw IOException("Gemini ($cleanModel) returned an empty response ($reason)")
             }
 
             val meta = root["usageMetadata"] as? JsonObject
@@ -271,7 +271,7 @@ class GeminiClient(
 
             val usage = TokenUsage(inTokens, cachedTokens, outTokens)
             val latency = System.currentTimeMillis() - started
-            Log.d(TAG, "Gemini OK ($cleanModel) in ${latency}ms out=${outTokens}tok text=${fallbackText.take(180)}")
+            Log.d(TAG, "Gemini OK ($cleanModel) in ${latency}ms out=${outTokens}tok")
 
             val payload = LlmJsonParser.parseActionPayload(fallbackText)
 
@@ -301,7 +301,7 @@ class GeminiClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            false to (e.message ?: "Gagal terhubung ke Gemini")
+            false to (e.message ?: "Could not reach Gemini")
         }
     }
 

@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Skydive Fold</string>
     <string name="accessibility_service_label">Skydive Fold Agent</string>
-    <string name="accessibility_service_description">Membaca struktur layar dan menjalankan sentuhan/navigasi otomatis saat diminta oleh Skydive Fold. Tekan Volume Bawah kapan saja untuk berhenti instan.</string>
+    <string name="accessibility_service_description">Reads on-screen structure and performs taps or navigation when Skydive Fold asks. Press Volume Down once at any time to stop immediately.</string>
 </resources>
