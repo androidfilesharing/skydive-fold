@@ -48,6 +48,35 @@ class GgufModelHunterTest {
     }
 
     @Test
+    fun flagshipTwelveGbPhoneKeepsFourToEightBModelsInBestFit() {
+        val total = (10.8 * GB).toLong()
+        val available = (4.2 * GB).toLong()
+        val phone = DeviceHardwareProfiler.fromMeasured(
+            totalRamBytes = total,
+            availableRamBytes = available,
+            cpuCores = 8,
+            primaryAbi = "arm64-v8a",
+            freeStorageBytes = (128.91 * GB).toLong()
+        )
+        val budgetGb = phone.inferenceBudgetBytes / GB.toDouble()
+        assertTrue("budget was ${budgetGb} GB", budgetGb in 5.5..6.0)
+        assertEquals("4B–8B Q4_K_M / Q5_K_M", phone.recommendedTier)
+
+        val bestFit = GgufHunterCatalog.ranked(phone, GgufHunterFilter.BEST_FIT)
+        assertTrue(bestFit.isNotEmpty())
+        val names = bestFit.map { it.fileName }.toSet()
+        assertTrue(names.contains("Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf"))
+        assertTrue(names.contains("Huihui-Qwen3-4B-Instruct-2507-abliterated.Q5_K_M.gguf"))
+        assertTrue(names.contains("Qwen2.5-7B-Instruct-Q4_K_M.gguf"))
+        assertTrue(names.contains("Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf"))
+        assertTrue(names.contains("mlabonne_Qwen3-8B-abliterated-Q4_K_M.gguf"))
+        bestFit.forEach { model ->
+            val rating = GgufFitScorer.rate(model.sizeBytes, phone)
+            assertTrue(rating == GgufFitRating.BEST_FIT || rating == GgufFitRating.FITS)
+        }
+    }
+
+    @Test
     fun huggingFaceParserKeepsSingleFileQuantsAndDropsShardsAndProjectors() {
         val search = """
             [{"id":"Qwen/Qwen2.5-3B-Instruct-GGUF","downloads":10,"likes":2}]

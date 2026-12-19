@@ -15,7 +15,8 @@ data class DeviceHardwareSnapshot(
     val inferenceBudgetBytes: Long,
     val recommendedTier: String,
     val recommendedThreads: Int,
-    val recommendedContextSize: Int
+    val recommendedContextSize: Int,
+    val lowMemory: Boolean = false
 ) {
     val totalRamGb: Double get() = totalRamBytes / (1024.0 * 1024.0 * 1024.0)
     val availableRamGb: Double get() = availableRamBytes / (1024.0 * 1024.0 * 1024.0)
@@ -37,7 +38,8 @@ object DeviceHardwareProfiler {
             availableRamBytes = mem.availMem,
             cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
             primaryAbi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifBlank { "unknown" },
-            freeStorageBytes = freeStorage
+            freeStorageBytes = freeStorage,
+            lowMemory = mem.lowMemory
         )
     }
 
@@ -46,9 +48,10 @@ object DeviceHardwareProfiler {
         availableRamBytes: Long,
         cpuCores: Int,
         primaryAbi: String,
-        freeStorageBytes: Long
+        freeStorageBytes: Long,
+        lowMemory: Boolean = false
     ): DeviceHardwareSnapshot {
-        val budget = inferenceBudgetBytes(totalRamBytes, availableRamBytes)
+        val budget = inferenceBudgetBytes(totalRamBytes, availableRamBytes, lowMemory)
         val ramGb = totalRamBytes / (1024.0 * 1024.0 * 1024.0)
         val threads = recommendedThreads(cpuCores)
         val context = if (budget < 3L * GB) 2048 else 4096
@@ -61,21 +64,34 @@ object DeviceHardwareProfiler {
             inferenceBudgetBytes = budget,
             recommendedTier = recommendedTier(ramGb),
             recommendedThreads = threads,
-            recommendedContextSize = context
+            recommendedContextSize = context,
+            lowMemory = lowMemory
         )
     }
 
-    fun inferenceBudgetBytes(totalRamBytes: Long, availableRamBytes: Long): Long {
-        val headroom = maxOf((1.5 * GB).toLong(), (totalRamBytes * 0.28).toLong())
-        val fromAvailable = (availableRamBytes - headroom / 2).coerceAtLeast(0L)
-        val fromTotal = (totalRamBytes - headroom).coerceAtLeast(0L)
-        return minOf(fromAvailable, fromTotal)
+    fun inferenceBudgetBytes(
+        totalRamBytes: Long,
+        availableRamBytes: Long,
+        lowMemory: Boolean = false
+    ): Long {
+        val ramGb = totalRamBytes / (1024.0 * 1024.0 * 1024.0)
+        val fraction = when {
+            ramGb >= 9.5 -> 0.55
+            ramGb >= 6.0 -> 0.45
+            else -> 0.35
+        }
+        var budget = (totalRamBytes * fraction).toLong().coerceAtLeast(0L)
+        if (lowMemory) {
+            val reclaimable = (availableRamBytes * 0.70).toLong().coerceAtLeast(0L)
+            budget = minOf(budget, reclaimable)
+        }
+        return budget
     }
 
     fun recommendedTier(totalRamGb: Double): String {
         return when {
-            totalRamGb >= 16.0 -> "Up to 8B Q5_K_M / Q6_K or 12B Q4_K_M"
-            totalRamGb >= 10.0 -> "4B–8B Q4_K_M / Q5_K_M"
+            totalRamGb >= 14.5 -> "Up to 8B Q5_K_M / Q6_K or 12B Q4_K_M"
+            totalRamGb >= 9.5 -> "4B–8B Q4_K_M / Q5_K_M"
             totalRamGb >= 6.0 -> "3B–4B Q4_K_M"
             else -> "1.5B–3B Q4_K_M"
         }
@@ -104,7 +120,7 @@ object GgufFitScorer {
         if (fileSizeBytes <= 0L) return GgufFitRating.TOO_LARGE
         val needed = estimatedRuntimeBytes(fileSizeBytes)
         return when {
-            needed > snapshot.availableRamBytes || fileSizeBytes > snapshot.freeStorageBytes -> GgufFitRating.TOO_LARGE
+            fileSizeBytes > snapshot.freeStorageBytes -> GgufFitRating.TOO_LARGE
             needed > snapshot.inferenceBudgetBytes * 12 / 10 -> GgufFitRating.TOO_LARGE
             needed > snapshot.inferenceBudgetBytes -> GgufFitRating.TIGHT
             matchesRecommendedTier(fileSizeBytes, snapshot) -> GgufFitRating.BEST_FIT
@@ -127,16 +143,16 @@ object GgufFitScorer {
     }
 
     fun estimatedRuntimeBytes(fileSizeBytes: Long): Long {
-        // Weights plus KV/cache and runtime overhead.
-        return fileSizeBytes + fileSizeBytes / 5 + 384L * 1024L * 1024L
+        // Weights plus about 0.5–0.8 GB of KV-cache and runtime overhead.
+        return fileSizeBytes + 640L * 1024L * 1024L
     }
 
-    private fun matchesRecommendedTier(fileSizeBytes: Long, snapshot: DeviceHardwareSnapshot): Boolean {
+    fun matchesRecommendedTier(fileSizeBytes: Long, snapshot: DeviceHardwareSnapshot): Boolean {
         val gb = snapshot.totalRamGb
         val sizeGb = fileSizeBytes / (1024.0 * 1024.0 * 1024.0)
         return when {
-            gb >= 16.0 -> sizeGb in 2.0..8.5
-            gb >= 10.0 -> sizeGb in 2.0..6.2
+            gb >= 14.5 -> sizeGb in 2.2..8.5
+            gb >= 9.5 -> sizeGb in 2.2..5.4
             gb >= 6.0 -> sizeGb in 1.6..3.4
             else -> sizeGb <= 2.2
         }

@@ -65,7 +65,7 @@ fun SettingsGgufHunterSection(
     val scope = rememberCoroutineScope()
 
     var snapshot by remember { mutableStateOf<DeviceHardwareSnapshot?>(null) }
-    var filter by remember { mutableStateOf(GgufHunterFilter.ALL) }
+    var filter by remember { mutableStateOf(GgufHunterFilter.BEST_FIT) }
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<HfModelSummary>>(emptyList()) }
     var expandedRepo by remember { mutableStateOf<String?>(null) }
@@ -153,12 +153,39 @@ fun SettingsGgufHunterSection(
         }
 
         val ranked = if (hardware != null) GgufHunterCatalog.ranked(hardware, filter) else GgufHunterCatalog.models
+        if (ranked.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ext.surfaceElevated)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = emptyFilterMessage(filter),
+                    fontSize = 12.sp,
+                    color = ext.textSecondary
+                )
+                if (filter != GgufHunterFilter.ALL) {
+                    OutlinedButton(
+                        onClick = { filter = GgufHunterFilter.ALL },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Show all models") }
+                }
+            }
+        }
         ranked.forEach { model ->
             val rating = hardware?.let { GgufFitScorer.rate(model.sizeBytes, it) }
             HunterModelCard(
                 title = model.title,
                 subtitle = "${model.quant} · ${LocalGgufSettings.formatSize(model.sizeBytes)} · ${model.summary}",
                 rating = rating,
+                tags = buildList {
+                    if (model.fast) add("Fast")
+                    if (model.uncensored) add("Uncensored")
+                },
                 enabled = !busy && rating != GgufFitRating.TOO_LARGE,
                 actionLabel = "Download",
                 onAction = {
@@ -330,6 +357,15 @@ fun SettingsGgufHunterSection(
     }
 }
 
+private fun emptyFilterMessage(filter: GgufHunterFilter): String {
+    return when (filter) {
+        GgufHunterFilter.BEST_FIT -> "No curated models are a Best Fit for this phone right now."
+        GgufHunterFilter.FAST -> "No curated Fast models match this filter."
+        GgufHunterFilter.UNCENSORED -> "No curated Uncensored models match this filter."
+        GgufHunterFilter.ALL -> "No curated models are available."
+    }
+}
+
 @Composable
 private fun HunterModelCard(
     title: String,
@@ -339,7 +375,8 @@ private fun HunterModelCard(
     actionLabel: String,
     onAction: () -> Unit,
     secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null
+    onSecondary: (() -> Unit)? = null,
+    tags: List<String> = emptyList()
 ) {
     val ext = LocalSkydiveColors.current
     Column(
@@ -352,17 +389,27 @@ private fun HunterModelCard(
     ) {
         Text(title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
         Text(subtitle, fontSize = 12.sp, color = ext.textSecondary)
-        if (rating != null) {
-            Text(
-                rating.label,
-                fontSize = 12.sp,
-                color = when (rating) {
-                    GgufFitRating.BEST_FIT -> SkydiveColors.Emerald
-                    GgufFitRating.FITS -> SkydiveColors.Sky
-                    GgufFitRating.TIGHT -> SkydiveColors.Amber
-                    GgufFitRating.TOO_LARGE -> SkydiveColors.Rose
-                }
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (rating != null) {
+                Text(
+                    rating.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when (rating) {
+                        GgufFitRating.BEST_FIT -> SkydiveColors.Emerald
+                        GgufFitRating.FITS -> SkydiveColors.Sky
+                        GgufFitRating.TIGHT -> SkydiveColors.Amber
+                        GgufFitRating.TOO_LARGE -> SkydiveColors.Rose
+                    }
+                )
+            }
+            tags.forEach { tag ->
+                Text(
+                    tag,
+                    fontSize = 12.sp,
+                    color = if (tag == "Uncensored") SkydiveColors.Amber else SkydiveColors.Sky
+                )
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
