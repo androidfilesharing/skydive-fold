@@ -43,9 +43,9 @@ fun MinimalCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, ext.border, RoundedCornerShape(20.dp))
+            .border(1.dp, ext.border, RoundedCornerShape(24.dp))
             .padding(18.dp),
         content = content
     )

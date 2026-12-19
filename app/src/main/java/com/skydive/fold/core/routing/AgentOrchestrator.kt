@@ -6,12 +6,15 @@ import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.config.AgentMode
 import com.skydive.fold.core.config.CloudProvider
 import com.skydive.fold.core.config.VisionAttachMode
+import com.skydive.fold.core.llm.ChatGptResponsesClient
 import com.skydive.fold.core.llm.DeepBrainAdvisor
 import com.skydive.fold.core.llm.GeminiClient
 import com.skydive.fold.core.llm.LlmClient
 import com.skydive.fold.core.llm.LlmResponse
 import com.skydive.fold.core.llm.OpenAiCompatibleClient
 import com.skydive.fold.core.llm.SystemPrompts
+import com.skydive.fold.core.perception.SkyInkController
+import com.skydive.fold.core.perception.SkyInkStreamParser
 import java.net.URLEncoder
 import com.skydive.fold.core.memory.ExecutionTier
 import com.skydive.fold.core.memory.TaskRecord
@@ -691,6 +694,8 @@ class AgentOrchestrator(
                 effortOverride = if (cfg.glmReasoningEffort == "auto") "low" else null
             )
             val cloudHighClient = when {
+                primaryProvider == CloudProvider.CHATGPT_OAUTH ->
+                    buildCloudClient(cfg, CloudProvider.CHATGPT_OAUTH, ExecutionTier.CLOUD_FRONTIER, effortOverride = "high")
                 primaryProvider == CloudProvider.ZAI_GLM && cfg.glmReasoningEffort == "auto" ->
                     buildCloudClient(cfg, CloudProvider.ZAI_GLM, ExecutionTier.CLOUD_FRONTIER, effortOverride = "high")
                 primaryProvider == CloudProvider.GEMINI ->
@@ -706,6 +711,7 @@ class AgentOrchestrator(
                 )
             }
             val fallbackHighClient = when (fallbackProvider) {
+                CloudProvider.CHATGPT_OAUTH -> buildCloudClient(cfg, CloudProvider.CHATGPT_OAUTH, ExecutionTier.CLOUD_FALLBACK, effortOverride = "high")
                 CloudProvider.ZAI_GLM -> if (cfg.glmReasoningEffort == "auto") {
                     buildCloudClient(cfg, CloudProvider.ZAI_GLM, ExecutionTier.CLOUD_FALLBACK, effortOverride = "high")
                 } else fallbackCloudClient
@@ -782,8 +788,16 @@ class AgentOrchestrator(
                         lastStepFailedOrNoOp ||
                         prevNodeCount < 8
                 }
-                // Reuse freshly captured HD post-action snapshot when valid (saves 1 full A11y walk + screenshot!)
-                val snapshot = if (carriedSnapshot != null &&
+                // Step 1 Speculative Pre-Warm Hit: consume fresh snapshot captured while user was speaking (~0ms wait!),
+                // or reuse freshly captured HD post-action snapshot on Steps 2..N!
+                val prewarmedStep1 = if (step == 1 && carriedSnapshot == null && cfg.enableSpeculativePrewarm) {
+                    runCatching { SkydiveApp.instance.realtimePrewarmChannel.consumeFreshPrewarmedSnapshot() }.getOrNull()
+                } else null
+                val snapshot = if (prewarmedStep1 != null &&
+                    (!needScreenshot || !prewarmedStep1.screenshotBase64Jpeg.isNullOrBlank())
+                ) {
+                    prewarmedStep1
+                } else if (carriedSnapshot != null &&
                     (!needScreenshot || !carriedSnapshot!!.screenshotBase64Jpeg.isNullOrBlank())
                 ) {
                     val reused = carriedSnapshot!!
@@ -884,6 +898,18 @@ class AgentOrchestrator(
                     appendLine(UiTreePruner.formatCompactPrompt(snapshot))
                 }
 
+                val streamInkToFloatingPaper = wantsFloatingPaperDrawing(enrichedGoal)
+                var startedLiveInkPaper = false
+                val inkParser = if (streamInkToFloatingPaper) {
+                    SkyInkStreamParser { newStrokes ->
+                        if (!startedLiveInkPaper) {
+                            startedLiveInkPaper = true
+                            SkyInkController.beginStreamingSession("Sky sedang menggambar...")
+                        }
+                        SkyInkController.appendStreamedStrokes(newStrokes)
+                    }
+                } else null
+
                 // Choose tier: UI-TARS (clean unmarked frame!) -> Local NPU -> Split-Brain Cloud Frontier -> Auto-Fallback
                 val llmResp: LlmResponse = selectAndCallModel(
                     cfg = cfg,
@@ -898,7 +924,8 @@ class AgentOrchestrator(
                     systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
                     snapshot = snapshot,
-                    recentVisualFrames = recentVisualFrames
+                    recentVisualFrames = recentVisualFrames,
+                    onStreamDelta = inkParser?.let { parser -> { delta -> parser.feed(delta) } }
                 )
 
                 taskCostUsd += llmResp.estimatedCostUsd
@@ -1087,6 +1114,72 @@ class AgentOrchestrator(
                         lastStepCapturedAtMs = waitStartMs
                         carriedSnapshot = null
                         continue
+                    }
+
+                    is AgentAction.DrawInk -> {
+                        if (!action.drawInAppCanvas && action.canvasSomId == null) {
+                            val summaryMsg = "${action.strokes.size} goresan selesai digambar! Ketuk Simpan untuk menyimpan PNG."
+                            SkyInkController.finishWithValidatedStrokes(action.strokes, summaryMsg)
+                            val totalMs = System.currentTimeMillis() - taskStart
+                            memory.recordCompletedTask(
+                                TaskRecord(
+                                    goal = command,
+                                    status = "Gambar Live",
+                                    dominantTier = dominantTier,
+                                    stepsCount = stepsExecuted,
+                                    totalLatencyMs = totalMs,
+                                    estimatedCostUsd = taskCostUsd
+                                )
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    phase = AgentPhase.DONE,
+                                    statusHeadline = "Gambar Selesai",
+                                    detailMessage = summaryMsg,
+                                    lastAnswer = summaryMsg,
+                                    visualAnnotation = null
+                                )
+                            }
+                            if (delegated == null) {
+                                executor.speakIfEnabled("Gambarnya sudah jadi!")
+                            }
+                            return DelegatedTaskResult(
+                                status = DelegatedStatus.COMPLETED,
+                                summary = summaryMsg,
+                                stepsExecuted = stepsExecuted,
+                                finalSnapshot = snapshot
+                            )
+                        } else {
+                            // Dismiss floating paper if any and draw real physical strokes directly inside the app canvas!
+                            SkyInkController.dismiss()
+                            _uiState.update {
+                                it.copy(
+                                    phase = AgentPhase.ACTING,
+                                    statusHeadline = "Menggambar di kanvas (${action.strokes.size} goresan)..."
+                                )
+                            }
+                            val drawOutcome = executor.executeAction(action, snapshot)
+                            val afterSnap = waitUntilUiSettlesAndCapture(
+                                executor = executor,
+                                beforeSnap = snapshot,
+                                action = action,
+                                includeScreenshot = cfg.visionAttachMode != VisionAttachMode.TEXT_ONLY,
+                                highRes = true
+                            )
+                            latestSnap = afterSnap
+                            carriedSnapshot = afterSnap
+                            memory.recordStep(
+                                tier = llmResp.tier,
+                                actionSummary = "draw_ink(${action.strokes.size} strokes)",
+                                outcome = drawOutcome,
+                                latencyMs = llmResp.latencyMs,
+                                newFingerprint = "${afterSnap.stateFingerprint}|ink:$step",
+                                beforeFingerprint = snapshot.stateFingerprint,
+                                thought = payload.thought,
+                                packageName = snapshot.packageName
+                            )
+                            continue
+                        }
                     }
 
                     is AgentAction.Done -> {
@@ -1429,13 +1522,14 @@ class AgentOrchestrator(
         primaryProvider: CloudProvider
     ): CloudProvider? {
         if (!cfg.enableAutoFallback) return null
-        val order = when (primaryProvider) {
-            CloudProvider.ZAI_GLM -> listOf(CloudProvider.GEMINI, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
-            CloudProvider.GEMINI -> listOf(CloudProvider.ZAI_GLM, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
-            CloudProvider.OPENAI -> listOf(CloudProvider.ZAI_GLM, CloudProvider.GEMINI, CloudProvider.OPENROUTER)
-            CloudProvider.OPENROUTER -> listOf(CloudProvider.ZAI_GLM, CloudProvider.GEMINI, CloudProvider.OPENAI)
-        }
-        return order.firstOrNull { cfg.apiKeyFor(it).isNotBlank() }
+        val order = listOf(
+            CloudProvider.CHATGPT_OAUTH,
+            CloudProvider.ZAI_GLM,
+            CloudProvider.GEMINI,
+            CloudProvider.OPENAI,
+            CloudProvider.OPENROUTER
+        ).filter { it != primaryProvider }
+        return order.firstOrNull { cfg.hasCredentialsFor(it) }
     }
 
     private suspend inline fun <T> runSuspendCatching(block: suspend () -> T): Result<T> {
@@ -1461,7 +1555,8 @@ class AgentOrchestrator(
         systemPrompt: String,
         userPrompt: String,
         snapshot: ScreenSnapshot,
-        recentVisualFrames: List<TimedVisualFrame> = emptyList()
+        recentVisualFrames: List<TimedVisualFrame> = emptyList(),
+        onStreamDelta: ((String) -> Unit)? = null
     ): LlmResponse {
         val stuck = memory.working.value.unchangedStateStreak >= 2
 
@@ -1525,10 +1620,10 @@ class AgentOrchestrator(
         val activePrimary = if (escalateReasoning) (cloudHighClient ?: cloudClient) else cloudClient
         val activeFallback = if (escalateReasoning) (fallbackHighClient ?: fallbackCloudClient) else fallbackCloudClient
 
-        // Layer 2: Primary Split-Brain Cloud Frontier with Automatic Failover (e.g. GLM-5.4 <-> Gemini 3.5/3.8)
+        // Layer 2: Primary Split-Brain Cloud Frontier with Automatic Failover (e.g. ChatGPT OAuth <-> GLM-5.4 <-> Gemini)
         if (activePrimary != null) {
             val primaryAttempt = runSuspendCatching {
-                activePrimary.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
+                activePrimary.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames, onStreamDelta)
             }
             if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
@@ -1541,12 +1636,12 @@ class AgentOrchestrator(
                         detailMessage = "Provider utama sedang sibuk/limit, otomatis beralih ke $fbName."
                     )
                 }
-                return activeFallback.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
+                return activeFallback.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames, onStreamDelta)
             }
             throw primaryAttempt.exceptionOrNull()!!
         }
 
-        return activeFallback!!.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames)
+        return activeFallback!!.decideNextAction(systemPrompt, userPrompt, snapshot.screenshotBase64Jpeg, recentVisualFrames, onStreamDelta)
     }
 
     private suspend fun guardIfSensitive(
@@ -1965,6 +2060,21 @@ class AgentOrchestrator(
             "await_change", "wait_for_change", "await_user", "yield_turn" -> AgentAction.AwaitScreenChange(
                 statusLabel = payload.instruction?.takeIf { it.isNotBlank() } ?: "Giliranmu!"
             )
+            "draw_ink", "draw", "sketch" -> {
+                val parsedStrokes = SkyInkStreamParser.parseStrokeMatrix(payload.draw_strokes.orEmpty())
+                if (parsedStrokes.isEmpty()) {
+                    AgentAction.Wait(450L, label = "Menyiapkan kanvas gambar...")
+                } else {
+                    AgentAction.DrawInk(
+                        strokes = parsedStrokes,
+                        canvasSomId = payload.canvas_som_id,
+                        drawInAppCanvas = payload.draw_in_app == true || payload.canvas_som_id != null,
+                        title = payload.instruction?.takeIf { it.isNotBlank() }
+                            ?: payload.answer?.takeIf { it.isNotBlank() }
+                            ?: "Menggambar ilustrasi (${parsedStrokes.size} goresan)"
+                    )
+                }
+            }
             "handoff" -> AgentAction.RequestSecureHandoff(
                 reason = payload.instruction ?: "Diperlukan konfirmasi manual pada layar keamanan."
             )
@@ -2093,6 +2203,15 @@ class AgentOrchestrator(
             )
             return questionStarters.any { lower.startsWith(it) || lower.contains(" $it") }
         }
+        fun wantsFloatingPaperDrawing(goal: String): Boolean {
+            val lower = goal.lowercase()
+            val hasDrawVerb = listOf("gambar", "gambarkan", "lukis", "sketsa", "ilustrasi", "draw ", "sketch ", "doodle ", "illustrate ")
+                .any { lower.contains(it) }
+            if (!hasDrawVerb) return false
+            val inAppCanvas = listOf("samsung notes", "di notes", "di catatan", "di kanvas", "in notes", "on canvas", "instagram", "di story")
+                .any { lower.contains(it) }
+            return !inAppCanvas
+        }
     }
 
     private fun buildCloudClient(
@@ -2104,11 +2223,30 @@ class AgentOrchestrator(
         deepThinking: Boolean = false
     ): LlmClient? {
         if (!cfg.enableCloudBrain) return null
-        val key = cfg.apiKeyFor(provider)
-        if (key.isBlank()) return null
+        if (!cfg.hasCredentialsFor(provider)) return null
 
         val modelId = cfg.resolvedModelFor(provider)
         val baseUrl = cfg.baseUrlFor(provider)
+
+        if (provider == CloudProvider.CHATGPT_OAUTH) {
+            val oauthMgr = runCatching { SkydiveApp.instance.chatGptOAuthManager }.getOrNull() ?: return null
+            if (!oauthMgr.hasValidAccountConfigured) return null
+            val prewarm = runCatching { SkydiveApp.instance.realtimePrewarmChannel }.getOrNull()
+            return ChatGptResponsesClient(
+                oauthManager = oauthMgr,
+                modelId = modelId,
+                tier = tier,
+                reasoningEffort = when {
+                    effortOverride != null -> effortOverride
+                    forceLowEffort -> "low"
+                    else -> null
+                },
+                realtimeChannel = prewarm
+            )
+        }
+
+        val key = cfg.apiKeyFor(provider)
+        if (key.isBlank()) return null
 
         val resolvedGlmEffort = when {
             effortOverride != null -> effortOverride
@@ -2118,6 +2256,7 @@ class AgentOrchestrator(
         }
 
         return when (provider) {
+            CloudProvider.CHATGPT_OAUTH -> null
             CloudProvider.GEMINI -> GeminiClient(
                 baseUrl = baseUrl,
                 apiKey = key,

@@ -633,14 +633,15 @@ class SkydiveAccessibilityService :
                 }
             }
 
-            // Watcher 2: Lazily attach centered caption/drawer window ONLY when text, confirmation, or drawer is active!
+            // Watcher 2: Lazily attach centered caption/drawer/sketchpad window ONLY when text, confirmation, sketchpad, or drawer is active!
             launch {
                 combine(
                     showQuickDrawerFlow,
                     SkydiveApp.instance.liveEngine.state,
-                    SkydiveApp.instance.orchestrator.uiState
-                ) { drawer, live, ui ->
-                    computeNeedsCaptionWindow(drawer, live, ui)
+                    SkydiveApp.instance.orchestrator.uiState,
+                    com.skydive.fold.core.perception.SkyInkController.session
+                ) { drawer, live, ui, ink ->
+                    computeNeedsCaptionWindow(drawer, live, ui, ink != null)
                 }.distinctUntilChanged().collect { needsCap ->
                     if (!_isOverlayVisible.value) return@collect
                     if (needsCap) {
@@ -663,9 +664,11 @@ class SkydiveAccessibilityService :
     private fun computeNeedsCaptionWindow(
         drawerOpen: Boolean,
         live: LiveSessionState,
-        ui: AgentUiState
+        ui: AgentUiState,
+        inkActive: Boolean = false
     ): Boolean {
         return drawerOpen ||
+            inkActive ||
             live.pendingConfirmation != null ||
             ui.phase == AgentPhase.AWAITING_CONFIRMATION ||
             ui.phase == AgentPhase.SECURE_HANDOFF ||
@@ -688,7 +691,8 @@ class SkydiveAccessibilityService :
         return computeNeedsCaptionWindow(
             drawerOpen = showQuickDrawerFlow.value,
             live = SkydiveApp.instance.liveEngine.state.value,
-            ui = SkydiveApp.instance.orchestrator.uiState.value
+            ui = SkydiveApp.instance.orchestrator.uiState.value,
+            inkActive = com.skydive.fold.core.perception.SkyInkController.session.value != null
         )
     }
 
@@ -934,6 +938,16 @@ class SkydiveAccessibilityService :
                     languageTag = cfg.speechLanguage,
                     onPartial = { partial ->
                         orchestrator.updateLiveTranscript(partial, isListening = true)
+                        if (cfg.enableSpeculativePrewarm && partial.length >= 4) {
+                            app.realtimePrewarmChannel.onSpeculativeSpeechActivity(partial) {
+                                captureSnapshot(
+                                    includeScreenshot = true,
+                                    forceFresh = false,
+                                    drawMarks = true,
+                                    highRes = true
+                                )
+                            }
+                        }
                     },
                     onFinalResult = { spoken ->
                         orchestrator.updateLiveTranscript(spoken, isListening = false)
@@ -1237,7 +1251,11 @@ class SkydiveAccessibilityService :
         forceFresh: Boolean,
         drawMarks: Boolean = true,
         highRes: Boolean = false,
-        activePackage: String = ""
+        activePackage: String = "",
+        primaryWindowId: Int = -1,
+        primaryWindowBounds: Rect? = null,
+        screenWidthPx: Int = 0,
+        screenHeightPx: Int = 0
     ): Triple<String?, Boolean, String> = screenshotMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock Triple(null, false, "")
 
@@ -1266,8 +1284,89 @@ class SkydiveAccessibilityService :
             }
         }
 
-        // Path 2: Pure Android AccessibilityService.takeScreenshot() (100% seamless fallback!)
+        // Path 2A (Android 14+ / API 34+ Freedive Window Capture):
+        // Captures ONLY the target app's surface buffer — physically excluding Sky's Orb, Floating Pill,
+        // Status Bar notifications, and Keyboard at the Android OS compositor level!
+        val canUseWindowOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            cfg.enableWindowOnlyScreenshot &&
+            primaryWindowId >= 0 &&
+            (primaryWindowBounds == null ||
+                (screenWidthPx > 0 && screenHeightPx > 0 &&
+                    primaryWindowBounds.width() >= screenWidthPx * 0.78f &&
+                    primaryWindowBounds.height() >= screenHeightPx * 0.65f))
+
         if (softBitmap == null) {
+            val now = System.currentTimeMillis()
+            val elapsedSinceLast = now - lastScreenshotTimestampMs
+            if (elapsedSinceLast < 1050L) {
+                if (!forceFresh && drawMarks && !highRes) {
+                    cachedScreenshotTriple?.let { return@withLock it }
+                }
+                delay(1050L - elapsedSinceLast)
+            }
+
+            if (canUseWindowOnly) {
+                val winDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
+                lastScreenshotTimestampMs = System.currentTimeMillis()
+                runCatching {
+                    takeScreenshotOfWindow(
+                        primaryWindowId,
+                        screenshotExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val buffer = screenshot.hardwareBuffer
+                                try {
+                                    val hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    if (hwBitmap == null) {
+                                        winDeferred.complete(null to false)
+                                        return
+                                    }
+                                    val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                    hwBitmap.recycle()
+                                    val aligned = if (swBitmap != null &&
+                                        screenWidthPx > 0 && screenHeightPx > 0 &&
+                                        (swBitmap.width != screenWidthPx || swBitmap.height != screenHeightPx) &&
+                                        primaryWindowBounds != null
+                                    ) {
+                                        val full = Bitmap.createBitmap(screenWidthPx, screenHeightPx, Bitmap.Config.ARGB_8888)
+                                        android.graphics.Canvas(full).apply {
+                                            drawColor(android.graphics.Color.BLACK)
+                                            drawBitmap(swBitmap, primaryWindowBounds.left.toFloat(), primaryWindowBounds.top.toFloat(), null)
+                                        }
+                                        swBitmap.recycle()
+                                        full
+                                    } else {
+                                        swBitmap
+                                    }
+                                    if (!winDeferred.complete(aligned to false)) {
+                                        aligned?.recycle()
+                                    }
+                                } catch (t: Throwable) {
+                                    Log.w("SkydiveVision", "takeScreenshotOfWindow copy error: ${t.message}")
+                                    winDeferred.complete(null to false)
+                                } finally {
+                                    runCatching { buffer.close() }
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                val isSecure = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                                winDeferred.complete(null to isSecure)
+                            }
+                        }
+                    )
+                }.onFailure {
+                    winDeferred.complete(null to false)
+                }
+
+                val winRes = withTimeoutOrNull(2200L) { winDeferred.await() } ?: (null to false)
+                softBitmap = winRes.first
+                failedSecure = winRes.second
+            }
+        }
+
+        // Path 2B: Pure Android AccessibilityService.takeScreenshot(DEFAULT_DISPLAY) seamless fallback!
+        if (softBitmap == null && !failedSecure) {
             val now = System.currentTimeMillis()
             val elapsedSinceLast = now - lastScreenshotTimestampMs
             if (elapsedSinceLast < 1050L) {
@@ -1460,11 +1559,20 @@ class SkydiveAccessibilityService :
         val geometry = SkydiveApp.instance.foldDisplayManager.geometry.value
 
         var keyboardOpen = false
+        var singleWindowId = -1
+        var singleWindowBounds: Rect? = null
         val (pkgName, visiblePkgs, rawElements) = withContext(Dispatchers.Main) {
             keyboardOpen = windows?.any {
                 it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
             } == true
             val targetRoots = findTargetAppRootWindows()
+            if (targetRoots.size == 1) {
+                val singleRoot = targetRoots.first()
+                singleWindowId = singleRoot.windowId
+                singleWindowBounds = runCatching {
+                    singleRoot.window?.let { w -> Rect().also { w.getBoundsInScreen(it) } }
+                }.getOrNull()
+            }
             val pkgs = targetRoots.mapNotNull { it.packageName?.toString()?.takeIf { p -> p.isNotBlank() && p != packageName } }
                 .distinct()
             val primaryPkg = pkgs.firstOrNull() ?: lastForegroundPackage.ifBlank { "android" }
@@ -1497,7 +1605,11 @@ class SkydiveAccessibilityService :
                 forceFresh = forceFresh,
                 drawMarks = drawMarks,
                 highRes = highRes,
-                activePackage = pkgName
+                activePackage = pkgName,
+                primaryWindowId = singleWindowId,
+                primaryWindowBounds = singleWindowBounds,
+                screenWidthPx = geometry.widthPx,
+                screenHeightPx = geometry.heightPx
             )
             base64 = img
             isFlagSecure = secure
@@ -2011,6 +2123,8 @@ class SkydiveAccessibilityService :
                 }
             }
 
+            is AgentAction.DrawInk -> performInAppInkDrawing(action, snapshot)
+
             is AgentAction.GuideHighlight,
             is AgentAction.AwaitScreenChange,
             is AgentAction.RequestSecureHandoff,
@@ -2018,6 +2132,60 @@ class SkydiveAccessibilityService :
             is AgentAction.UnknownAction,
             is AgentAction.Done -> "OK"
         }
+    }
+
+    private suspend fun performInAppInkDrawing(
+        action: AgentAction.DrawInk,
+        snapshot: ScreenSnapshot
+    ): String {
+        val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
+        val targetNode = action.canvasSomId?.let { id ->
+            snapshot.nodes.firstOrNull { it.somId == id }
+        }
+        val targetRectF = if (targetNode != null && targetNode.boundsPx.width > 120 && targetNode.boundsPx.height > 120) {
+            val b = targetNode.boundsPx
+            val padX = b.width * 0.08f
+            val padY = b.height * 0.08f
+            android.graphics.RectF(b.left + padX, b.top + padY, b.right - padX, b.bottom - padY)
+        } else {
+            android.graphics.RectF(
+                geom.widthPx * 0.14f,
+                geom.heightPx * 0.24f,
+                geom.widthPx * 0.86f,
+                geom.heightPx * 0.74f
+            )
+        }
+
+        dodgeOrbIfNearPoint(targetRectF.centerX(), targetRectF.top)
+        var drawnCount = 0
+        for (stroke in action.strokes) {
+            val path = stroke.buildFullAndroidPath(targetRectF)
+            val dur = stroke.durationMs().coerceIn(140L, 900L)
+            val ok = withOverlayTouchPassThrough {
+                withContext(Dispatchers.Main) {
+                    val desc = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0L, dur))
+                        .build()
+                    val deferred = CompletableDeferred<Boolean>()
+                    val dispatched = dispatchGesture(
+                        desc,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                deferred.complete(true)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                deferred.complete(false)
+                            }
+                        },
+                        null
+                    )
+                    if (!dispatched) false else (withTimeoutOrNull(dur + 1000L) { deferred.await() } ?: true)
+                }
+            }
+            if (ok) drawnCount++
+            delay(55L)
+        }
+        return if (drawnCount > 0) "Selesai menggambar $drawnCount goresan di kanvas" else "Gagal menggambar di kanvas"
     }
 
     private suspend fun executePressKey(keyName: String, activePackage: String): String {

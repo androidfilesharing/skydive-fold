@@ -731,20 +731,31 @@ private fun DrawScope.drawSkyMascotCursor(
             style = Stroke(width = 3.8f, join = StrokeJoin.Round, cap = StrokeCap.Round)
         )
 
-        // Glossy eyes tracking target direction
+        // Glossy eyes tracking target direction + cute Pip-style kawaii smile (• ◡ •)
         val gx = gaze.x * 2.2f
         val gy = gaze.y * 2.2f
-        val leftEye = Offset(26f + gx, 31f + gy)
-        val rightEye = Offset(41f + gx, 35f + gy)
+        val leftEye = Offset(25f + gx, 30f + gy)
+        val rightEye = Offset(42f + gx, 34f + gy)
 
-        drawCircle(color = Color(0xFF0F172A).copy(alpha = alpha), radius = 4.5f, center = leftEye)
-        drawCircle(color = Color(0xFF0F172A).copy(alpha = alpha), radius = 4.5f, center = rightEye)
-        drawCircle(color = Color.White.copy(alpha = alpha), radius = 1.6f, center = Offset(leftEye.x - 1.2f, leftEye.y - 1.4f))
-        drawCircle(color = Color.White.copy(alpha = alpha), radius = 1.6f, center = Offset(rightEye.x - 1.2f, rightEye.y - 1.4f))
+        drawCircle(color = Color(0xFF221C35).copy(alpha = alpha), radius = 4.6f, center = leftEye)
+        drawCircle(color = Color(0xFF221C35).copy(alpha = alpha), radius = 4.6f, center = rightEye)
+        drawCircle(color = Color.White.copy(alpha = alpha), radius = 1.7f, center = Offset(leftEye.x - 1.2f, leftEye.y - 1.4f))
+        drawCircle(color = Color.White.copy(alpha = alpha), radius = 1.7f, center = Offset(rightEye.x - 1.2f, rightEye.y - 1.4f))
+
+        // Cute tiny curved smile tucked sweetly between the eyes
+        drawArc(
+            color = Color(0xFF221C35).copy(alpha = 0.92f * alpha),
+            startAngle = 22f,
+            sweepAngle = 136f,
+            useCenter = false,
+            topLeft = Offset(29.5f + gx, 31.5f + gy),
+            size = Size(8.5f, 6.2f),
+            style = Stroke(width = 2.2f, cap = StrokeCap.Round)
+        )
 
         // Rosy blush dots
-        drawCircle(color = style.cheek.copy(alpha = 0.58f * alpha), radius = 3.4f, center = Offset(20f, 38f))
-        drawCircle(color = style.cheek.copy(alpha = 0.58f * alpha), radius = 3.4f, center = Offset(46f, 43f))
+        drawCircle(color = style.cheek.copy(alpha = 0.65f * alpha), radius = 3.8f, center = Offset(19.5f, 37.5f))
+        drawCircle(color = style.cheek.copy(alpha = 0.65f * alpha), radius = 3.8f, center = Offset(46.5f, 42.5f))
 
         // Crisp numbered multi-cursor pill badge (#1..#5) when multiple cursors are active
         if (badgeNumber != null) {

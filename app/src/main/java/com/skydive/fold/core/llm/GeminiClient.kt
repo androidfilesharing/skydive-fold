@@ -50,7 +50,8 @@ class GeminiClient(
         systemPrompt: String,
         userPrompt: String,
         screenshotBase64Jpeg: String?,
-        recentVisualFrames: List<TimedVisualFrame>
+        recentVisualFrames: List<TimedVisualFrame>,
+        onStreamDelta: ((String) -> Unit)?
     ): LlmResponse = withContext(Dispatchers.IO) {
         val rawRequested = modelId.trim().removePrefix("models/")
         val requested = if (rawRequested.isBlank() || com.skydive.fold.core.config.isRetiredGeminiModel(rawRequested)) {

@@ -14,6 +14,11 @@ enum class GlmEndpointMode(val label: String, val baseUrl: String) {
 }
 
 enum class CloudProvider(val displayName: String, val defaultModel: String, val defaultBaseUrl: String) {
+    CHATGPT_OAUTH(
+        displayName = "ChatGPT Login",
+        defaultModel = "gpt-6.2-sol",
+        defaultBaseUrl = "https://api.openai.com/v1"
+    ),
     GEMINI(
         displayName = "Google Gemini",
         defaultModel = "gemini-3.5-flash-lite",
@@ -25,7 +30,7 @@ enum class CloudProvider(val displayName: String, val defaultModel: String, val 
         defaultBaseUrl = "https://api.z.ai/api/paas/v4"
     ),
     OPENAI(
-        displayName = "OpenAI",
+        displayName = "OpenAI API",
         defaultModel = "gpt-6.1-terra",
         defaultBaseUrl = "https://api.openai.com/v1"
     ),
@@ -96,27 +101,48 @@ data class AgentConfig(
     val enableShizukuBackend: Boolean = true,
     val enableMediaProjectionVision: Boolean = true,
     val enableLiveAutonomousDelegation: Boolean = true,
-    val preferGlmForAutonomousBrain: Boolean = true
+    val preferGlmForAutonomousBrain: Boolean = true,
+    // Skydive Fold 3.3 (Freedive / Pip Edition): ChatGPT OAuth, Window-Only Vision, Speculative Pre-Warm
+    val chatGptOAuthSignedIn: Boolean = false,
+    val chatGptOAuthModel: String = "gpt-6.2-sol",
+    val preferChatGptForAutonomousBrain: Boolean = true,
+    val enableWindowOnlyScreenshot: Boolean = true,
+    val enableSpeculativePrewarm: Boolean = true
 ) {
     val hasGeminiLiveReady: Boolean
         get() = enableCloudBrain && enableGeminiLive && geminiApiKey.isNotBlank()
 
+    fun hasCredentialsFor(provider: CloudProvider): Boolean = when (provider) {
+        CloudProvider.CHATGPT_OAUTH -> chatGptOAuthSignedIn
+        else -> apiKeyFor(provider).isNotBlank()
+    }
+
     /**
-     * Split-Brain Routing: When user has BOTH a Gemini Key (for ultra-fast Live Voice Shell)
-     * and a Z.ai GLM-5.4 Key, automatically route multi-step Autonomous GUI execution &
-     * System-2 Deep Brain to GLM-5.4 while Gemini Live stays dedicated to voice!
+     * Split-Brain Routing:
+     * 1. If user signed into ChatGPT OAuth (`chatgpt.tokens.use.direct`) and `preferChatGptForAutonomousBrain` is ON,
+     *    route multi-step Autonomous GUI execution, Gameplay Co-Pilot & System-2 Deep Brain to their ChatGPT account
+     *    while Gemini Live stays dedicated to 24kHz duplex voice!
+     * 2. Otherwise, if user has BOTH Gemini Key and Z.ai GLM-5.4 Key, route Autonomous Brain to GLM-5.4.
      */
     val effectiveAutonomousProvider: CloudProvider
-        get() = if (preferGlmForAutonomousBrain &&
-            cloudProvider == CloudProvider.GEMINI &&
-            glmApiKey.isNotBlank()
-        ) {
-            CloudProvider.ZAI_GLM
-        } else {
-            cloudProvider
+        get() = when {
+            cloudProvider == CloudProvider.CHATGPT_OAUTH && chatGptOAuthSignedIn ->
+                CloudProvider.CHATGPT_OAUTH
+            preferChatGptForAutonomousBrain &&
+                cloudProvider == CloudProvider.GEMINI &&
+                chatGptOAuthSignedIn ->
+                CloudProvider.CHATGPT_OAUTH
+            preferGlmForAutonomousBrain &&
+                cloudProvider == CloudProvider.GEMINI &&
+                glmApiKey.isNotBlank() ->
+                CloudProvider.ZAI_GLM
+            cloudProvider == CloudProvider.CHATGPT_OAUTH && !chatGptOAuthSignedIn ->
+                secondaryFallbackProvider ?: CloudProvider.GEMINI
+            else -> cloudProvider
         }
 
     fun apiKeyFor(provider: CloudProvider): String = when (provider) {
+        CloudProvider.CHATGPT_OAUTH -> if (chatGptOAuthSignedIn) "CHATGPT_OAUTH_ACTIVE" else ""
         CloudProvider.OPENAI -> openAiApiKey.trim()
         CloudProvider.GEMINI -> geminiApiKey.trim()
         CloudProvider.ZAI_GLM -> glmApiKey.trim()
@@ -124,6 +150,15 @@ data class AgentConfig(
     }
 
     fun resolvedModelFor(provider: CloudProvider): String {
+        if (provider == CloudProvider.CHATGPT_OAUTH) {
+            val customOAuth = if (cloudProvider == CloudProvider.CHATGPT_OAUTH) {
+                customModelId.trim().ifEmpty { customModelsByProvider[provider]?.trim().orEmpty() }
+            } else {
+                customModelsByProvider[provider]?.trim().orEmpty()
+            }
+            val candidate = customOAuth.ifEmpty { chatGptOAuthModel.trim() }
+            return if (candidate.isEmpty() || looksLikeApiKey(candidate)) provider.defaultModel else candidate
+        }
         val custom = if (provider == cloudProvider) {
             customModelId.trim().ifEmpty { customModelsByProvider[provider]?.trim().orEmpty() }
         } else {
@@ -159,26 +194,21 @@ data class AgentConfig(
         }
 
     val hasCloudCredentials: Boolean
-        get() = activeApiKey.isNotBlank() ||
+        get() = hasCredentialsFor(cloudProvider) ||
+            chatGptOAuthSignedIn ||
             (enableAutoFallback && secondaryFallbackProvider != null)
 
     val secondaryFallbackProvider: CloudProvider?
         get() {
             if (!enableAutoFallback) return null
-            val candidates = when (cloudProvider) {
-                CloudProvider.GEMINI -> listOf(CloudProvider.ZAI_GLM, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
-                CloudProvider.ZAI_GLM -> listOf(CloudProvider.GEMINI, CloudProvider.OPENAI, CloudProvider.OPENROUTER)
-                CloudProvider.OPENAI -> listOf(CloudProvider.GEMINI, CloudProvider.ZAI_GLM, CloudProvider.OPENROUTER)
-                CloudProvider.OPENROUTER -> listOf(CloudProvider.GEMINI, CloudProvider.ZAI_GLM, CloudProvider.OPENAI)
-            }
-            return candidates.firstOrNull { provider ->
-                when (provider) {
-                    CloudProvider.GEMINI -> geminiApiKey.isNotBlank()
-                    CloudProvider.ZAI_GLM -> glmApiKey.isNotBlank()
-                    CloudProvider.OPENAI -> openAiApiKey.isNotBlank()
-                    CloudProvider.OPENROUTER -> openRouterApiKey.isNotBlank()
-                }
-            }
+            val candidates = listOf(
+                CloudProvider.CHATGPT_OAUTH,
+                CloudProvider.ZAI_GLM,
+                CloudProvider.GEMINI,
+                CloudProvider.OPENAI,
+                CloudProvider.OPENROUTER
+            ).filter { it != cloudProvider }
+            return candidates.firstOrNull { hasCredentialsFor(it) }
         }
 }
 
@@ -365,7 +395,12 @@ class AgentConfigStore(context: Context) {
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", true),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
             enableLiveAutonomousDelegation = prefs.getBoolean("enable_live_autonomous_delegation", true),
-            preferGlmForAutonomousBrain = prefs.getBoolean("prefer_glm_autonomous_brain", true)
+            preferGlmForAutonomousBrain = prefs.getBoolean("prefer_glm_autonomous_brain", true),
+            chatGptOAuthSignedIn = prefs.getBoolean("chatgpt_oauth_signed_in", false),
+            chatGptOAuthModel = prefs.getString("chatgpt_oauth_model", "gpt-6.2-sol") ?: "gpt-6.2-sol",
+            preferChatGptForAutonomousBrain = prefs.getBoolean("prefer_chatgpt_autonomous_brain", true),
+            enableWindowOnlyScreenshot = prefs.getBoolean("enable_window_only_screenshot", true),
+            enableSpeculativePrewarm = prefs.getBoolean("enable_speculative_prewarm", true)
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -409,6 +444,11 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)
             .putBoolean("enable_live_autonomous_delegation", c.enableLiveAutonomousDelegation)
             .putBoolean("prefer_glm_autonomous_brain", c.preferGlmForAutonomousBrain)
+            .putBoolean("chatgpt_oauth_signed_in", c.chatGptOAuthSignedIn)
+            .putString("chatgpt_oauth_model", c.chatGptOAuthModel)
+            .putBoolean("prefer_chatgpt_autonomous_brain", c.preferChatGptForAutonomousBrain)
+            .putBoolean("enable_window_only_screenshot", c.enableWindowOnlyScreenshot)
+            .putBoolean("enable_speculative_prewarm", c.enableSpeculativePrewarm)
         CloudProvider.entries.forEach { p ->
             val v = if (p == c.cloudProvider) c.customModelId else c.customModelsByProvider[p].orEmpty()
             editor.putString("custom_model_${p.name}", v)

@@ -49,6 +49,8 @@ import com.skydive.fold.service.SkydiveAccessibilityService
 import com.skydive.fold.ui.components.MinimalCard
 import com.skydive.fold.ui.components.PermissionRow
 import com.skydive.fold.ui.components.SectionLabel
+import com.skydive.fold.ui.components.SkyMood
+import com.skydive.fold.ui.components.SkyStorybookPortraitCard
 import com.skydive.fold.ui.components.StatusBadge
 import com.skydive.fold.ui.components.formatIdrEstimate
 import com.skydive.fold.ui.theme.LocalSkydiveColors
@@ -86,6 +88,16 @@ fun HomeScreen(
         accessibilityGranted = accessibilityConnected
     )
 
+    val homeMood = SkyMood.resolve(
+        phase = uiState.phase,
+        liveStatus = liveState.status,
+        handsFreeOn = handsFreeOn
+    )
+    val activeBrainBadge = buildString {
+        append(config.effectiveAutonomousProvider.displayName)
+        if (projectionActive) append(" · 30 FPS")
+    }
+
     val scroll = rememberScrollState()
 
     Column(
@@ -102,13 +114,14 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "Skydive Fold 3.0",
+                    text = "Meet Sky ✨",
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     text = buildString {
-                        append("Dual-Engine Voice + Frontier Agent")
+                        append("Teman AI Pintar di Z Fold 7")
+                        if (config.chatGptOAuthSignedIn) append(" · ChatGPT Aktif")
                         if (projectionActive) append(" · Mata 30 FPS")
                         if (shizukuStatus == ShizukuStatus.READY) append(" · Shizuku Turbo")
                     },
@@ -121,6 +134,19 @@ fun HomeScreen(
                 color = if (orbVisible) SkydiveColors.Emerald else MaterialTheme.colorScheme.primary
             )
         }
+
+        // Cute Pip-inspired Interactive 3D Fluffy Sky Storybook Hero Scene!
+        SkyStorybookPortraitCard(
+            mood = homeMood,
+            statusTitle = when {
+                liveState.isActive && liveState.aiTranscript.isNotBlank() -> liveState.aiTranscript
+                liveState.isActive -> "Sesi Suara Live aktif — ngobrol atau sela kapan saja~"
+                uiState.statusHeadline.isNotBlank() && uiState.statusHeadline != "Siap membantu" -> uiState.statusHeadline
+                !config.chatGptOAuthSignedIn -> "Tip: Login akun ChatGPT di Setelan untuk otak ekstra pintar gratis!"
+                else -> homeMood.greetingBubble
+            },
+            brainLabel = activeBrainBadge
+        )
 
         if (isExpandedScreen) {
             Row(
@@ -716,6 +742,7 @@ private fun QuickExamplesCard(
 ) {
     val ext = LocalSkydiveColors.current
     val samples = listOf(
+        "Gambarkan paus lucu dan bintang",
         "Naikkan volume",
         "Nyalakan senter",
         "Cek penyimpanan",

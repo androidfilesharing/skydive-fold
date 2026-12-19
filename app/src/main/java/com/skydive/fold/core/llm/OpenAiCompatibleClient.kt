@@ -57,7 +57,8 @@ class OpenAiCompatibleClient(
         systemPrompt: String,
         userPrompt: String,
         screenshotBase64Jpeg: String?,
-        recentVisualFrames: List<TimedVisualFrame>
+        recentVisualFrames: List<TimedVisualFrame>,
+        onStreamDelta: ((String) -> Unit)?
     ): LlmResponse = withContext(Dispatchers.IO) {
         val cleanBase = baseUrl.trimEnd('/')
         val isZaiFamily = cleanBase.contains("api.z.ai/api/")

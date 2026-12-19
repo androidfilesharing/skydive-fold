@@ -79,9 +79,16 @@ import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.config.AgentMode
 import com.skydive.fold.core.live.LiveConnectionStatus
 import com.skydive.fold.core.memory.ExecutionTier
+import com.skydive.fold.core.perception.SkyInkController
 import com.skydive.fold.core.routing.AgentPhase
+import com.skydive.fold.ui.components.SkyFloatingSketchpadCard
+import com.skydive.fold.ui.components.SkyMascotOrbAvatar
+import com.skydive.fold.ui.components.SkyMood
 import com.skydive.fold.ui.theme.SkydiveColors
 import com.skydive.fold.ui.theme.SkydiveIcons
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -151,16 +158,25 @@ fun OverlayOrbOnly() {
         }
     }
 
+    val inkSession by SkyInkController.session.collectAsState()
+    val currentMood = SkyMood.resolve(
+        phase = agentPhase,
+        liveStatus = liveStatus,
+        handsFreeOn = handsFreeOn,
+        isDrawingInk = inkSession?.isStreaming == true
+    )
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier.size(64.dp)
     ) {
-        SkydiveLivingOrbCanvas(
-            phase = if (isWorking) AgentPhase.ACTING else agentPhase,
-            handsFreeActive = handsFreeOn || isLiveActive,
+        SkyMascotOrbAvatar(
+            mood = currentMood,
+            isActiveOrListening = handsFreeOn || isLiveActive,
+            isSpinningWork = isWorking || inkSession?.isStreaming == true,
+            isError = agentPhase == AgentPhase.ERROR || liveStatus == LiveConnectionStatus.ERROR,
             audioLevelProvider = { smoothAudio.value },
-            isGuidanceMode = agentMode == AgentMode.GUIDANCE,
-            isAiSpeaking = isLiveSpeaking
+            size = 58.dp
         )
     }
 }
@@ -192,6 +208,12 @@ fun OverlayCaptionAndDrawerHud(
     val uiState by orchestrator.uiState.collectAsState()
     val liveState by liveEngine.state.collectAsState()
     val showQuickInput by showQuickDrawerFlow.collectAsState()
+    val inkSession by SkyInkController.session.collectAsState()
+    val activeBrainName by remember {
+        configStore.config
+            .map { it.effectiveAutonomousProvider.displayName }
+            .distinctUntilChanged()
+    }.collectAsState(initial = configStore.config.value.effectiveAutonomousProvider.displayName)
 
     var textCommand by remember { mutableStateOf("") }
 
@@ -202,6 +224,7 @@ fun OverlayCaptionAndDrawerHud(
         liveState.status == LiveConnectionStatus.CONNECTING || liveState.status == LiveConnectionStatus.ACTING
     val liveConfirm = liveState.pendingConfirmation
     val needsInteraction = liveConfirm != null ||
+        inkSession != null ||
         uiState.phase == AgentPhase.AWAITING_CONFIRMATION ||
         uiState.phase == AgentPhase.SECURE_HANDOFF
 
@@ -333,14 +356,23 @@ fun OverlayCaptionAndDrawerHud(
         }
     }
 
-    val showCaption = activeCaptionText.isNotBlank() || needsInteraction
+    val showCaption = activeCaptionText.isNotBlank() || liveConfirm != null ||
+        uiState.phase == AgentPhase.AWAITING_CONFIRMATION ||
+        uiState.phase == AgentPhase.SECURE_HANDOFF
+    val pillMood = SkyMood.resolve(
+        phase = uiState.phase,
+        liveStatus = liveState.status,
+        handsFreeOn = isLiveActive,
+        isDrawingInk = inkSession?.isStreaming == true
+    )
 
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.padding(horizontal = 20.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(horizontal = 18.dp)
     ) {
         // =========================================================================
-        // 1. CENTERED FLOATING CAPTION HUD (Independent of Orb — 0px Orb movement!)
+        // 1. PIP-STYLE COZY VELVET-PLUM FLOATING PILL (Independent of Orb!)
         // =========================================================================
         AnimatedVisibility(
             visible = showCaption && !showQuickInput,
@@ -351,20 +383,20 @@ fun OverlayCaptionAndDrawerHud(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .widthIn(min = 104.dp, max = 320.dp)
-                    .heightIn(max = 220.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xEB101016))
-                    .border(1.dp, Color(0x36FFFFFF), RoundedCornerShape(20.dp))
+                    .widthIn(min = 160.dp, max = 336.dp)
+                    .heightIn(max = 236.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(SkydiveColors.PillBackground)
+                    .border(1.dp, SkydiveColors.PillBorder, RoundedCornerShape(28.dp))
                     .then(
                         if (isLiveError) Modifier.clickable { liveEngine.clearTransientTranscript() }
                         else Modifier
                     )
-                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                    .padding(start = 10.dp, end = 16.dp, top = 9.dp, bottom = 10.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
@@ -376,64 +408,57 @@ fun OverlayCaptionAndDrawerHud(
                     val isShowingUser = liveConfirm == null && !isShowingNotice && !isShowingAutonomous && !isShowingTool &&
                         liveState.isActive && liveState.aiTranscript.isBlank() && liveState.userTranscript.isNotBlank()
 
-                    val dotColor = when {
-                        liveConfirm != null -> if (liveConfirm.isAutoCountdown) SkydiveColors.Sky else SkydiveColors.Amber
-                        uiState.phase == AgentPhase.SECURE_HANDOFF -> SkydiveColors.Amber
-                        isShowingNotice -> SkydiveColors.Amber
-                        isShowingAutonomous -> SkydiveColors.Violet
-                        isShowingTool || liveState.status == LiveConnectionStatus.CONNECTING -> SkydiveColors.Sky
-                        isShowingUser -> SkydiveColors.Emerald
-                        liveState.status == LiveConnectionStatus.SPEAKING -> Color(0xFFF472B6)
-                        liveState.status == LiveConnectionStatus.LISTENING -> SkydiveColors.Emerald
-                        uiState.phase == AgentPhase.ERROR || liveState.status == LiveConnectionStatus.ERROR -> SkydiveColors.Rose
-                        uiState.phase == AgentPhase.AWAITING_CONFIRMATION ||
-                            uiState.phase == AgentPhase.GUIDING -> SkydiveColors.Amber
-                        uiState.activeTier == ExecutionTier.LOCAL_FAST -> SkydiveColors.Emerald
-                        uiState.activeTier == ExecutionTier.LOCAL_NPU -> SkydiveColors.Violet
-                        else -> SkydiveColors.Sky
+                    // Cute 36dp Fluffy Sky mascot avatar on the left of the Pip-style pill!
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SkydiveColors.PillSurface)
+                            .border(1.dp, Color(0x36C6B9FF), CircleShape)
+                    ) {
+                        Image(
+                            painter = painterResource(id = pillMood.drawableRes),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(32.dp)
+                        )
                     }
-                    if (isLiveActive) {
-                        val badgeLabel = when {
-                            liveConfirm != null -> if (liveConfirm.isAutoCountdown) "CEK" else "AMAN"
-                            uiState.phase == AgentPhase.SECURE_HANDOFF -> "AMAN"
-                            isShowingNotice -> "INFO"
-                            isShowingAutonomous -> "AGEN"
-                            isShowingTool -> "AKSI"
-                            isShowingUser -> "KAMU"
-                            isLiveSpeaking -> "SKY"
-                            else -> "LIVE"
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        val subtitleLabel = when {
+                            liveConfirm != null -> if (liveConfirm.isAutoCountdown) "Konfirmasi Cepat" else "Konfirmasi Keamanan"
+                            uiState.phase == AgentPhase.SECURE_HANDOFF -> "Layar Aman · Manual"
+                            isShowingAutonomous -> "Sky · $activeBrainName"
+                            isShowingTool -> "Sky · Menjalankan Aksi"
+                            isShowingUser -> "Kamu Berbicara"
+                            isLiveSpeaking -> "Sky Menjawab"
+                            isLiveError || uiState.phase == AgentPhase.ERROR -> "Sky · Info Kendala"
+                            uiState.phase == AgentPhase.THINKING || uiState.phase == AgentPhase.ACTING -> "Sky · $activeBrainName"
+                            else -> "Sky · ${pillMood.badgeText}"
                         }
                         Text(
-                            text = badgeLabel,
-                            color = dotColor,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(dotColor.copy(alpha = 0.16f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                            text = subtitleLabel,
+                            color = Color(0xFFCFC7FF),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 6.dp)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
+                        Text(
+                            text = activeCaptionText,
+                            color = Color(0xFFFFFDF9),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 18.5.sp,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Start
                         )
                     }
-                    Text(
-                        text = activeCaptionText,
-                        color = Color(0xFFF4F4F5),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Normal,
-                        lineHeight = 19.sp,
-                        maxLines = 8,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
                 }
 
                 // Live 2-Tier Smart Safety Gate Pill (120Hz GPU-drawn Auto-Countdown OR Hard-Confirm)
@@ -516,7 +541,21 @@ fun OverlayCaptionAndDrawerHud(
         }
 
         // =========================================================================
-        // 2. CENTERED LONG-PRESS QUICK DRAWER (Hidden by default — zero clutter!)
+        // 1B. FLOATING LIVE INK SKETCHPAD PAPER (Freedive / Pip style!)
+        // =========================================================================
+        val activeInk = inkSession
+        AnimatedVisibility(
+            visible = activeInk != null && !showQuickInput,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 8 },
+            exit = fadeOut(tween(180))
+        ) {
+            if (activeInk != null) {
+                SkyFloatingSketchpadCard(session = activeInk)
+            }
+        }
+
+        // =========================================================================
+        // 2. CENTERED LONG-PRESS QUICK DRAWER (Cozy Pip-Night Velvet Plum!)
         // =========================================================================
         AnimatedVisibility(
             visible = showQuickInput,
@@ -526,10 +565,10 @@ fun OverlayCaptionAndDrawerHud(
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .widthIn(min = 264.dp, max = 316.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF2101016))
-                    .border(1.dp, Color(0x30FFFFFF), RoundedCornerShape(22.dp))
+                    .widthIn(min = 268.dp, max = 324.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(SkydiveColors.PillBackground)
+                    .border(1.dp, SkydiveColors.PillBorder, RoundedCornerShape(26.dp))
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.type == KeyEventType.KeyUp &&
                             keyEvent.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_BACK

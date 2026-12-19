@@ -50,6 +50,11 @@ import com.skydive.fold.core.config.CloudProvider
 import com.skydive.fold.core.config.GlmEndpointMode
 import com.skydive.fold.core.config.ThemePreference
 import com.skydive.fold.core.config.VisionAttachMode
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import com.skydive.fold.core.llm.ChatGptResponsesClient
 import com.skydive.fold.core.llm.GeminiClient
 import com.skydive.fold.core.llm.OpenAiCompatibleClient
 import com.skydive.fold.core.memory.ExecutionTier
@@ -65,8 +70,11 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(isExpandedScreen: Boolean) {
     val store = SkydiveApp.instance.configStore
     val config by store.config.collectAsState()
+    val oauthManager = SkydiveApp.instance.chatGptOAuthManager
+    val oauthState by oauthManager.state.collectAsState()
     val ext = LocalSkydiveColors.current
     val scope = rememberCoroutineScope()
+    val localCtx = LocalContext.current
 
     var showKey by remember { mutableStateOf(false) }
     var npuStatusMsg by remember { mutableStateOf<String?>(null) }
@@ -92,6 +100,46 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                 color = ext.textSecondary
             )
         }
+
+        // DIRECT CHATGPT ACCOUNT OAUTH LOGIN CARD (Freedive / Pip `chatgpt.tokens.use.direct`)
+        SectionLabel("Otak Akun ChatGPT (Login OAuth · Tanpa Biaya API)")
+        ChatGptOAuthLoginCard(
+            oauthState = oauthState,
+            preferChatGptSplitBrain = config.preferChatGptForAutonomousBrain,
+            onSignInClick = {
+                oauthManager.startBrowserSignIn(localCtx) { bestModel ->
+                    store.update { cur ->
+                        cur.copy(
+                            chatGptOAuthSignedIn = true,
+                            chatGptOAuthModel = bestModel,
+                            preferChatGptForAutonomousBrain = true
+                        )
+                    }
+                }
+            },
+            onCancelSignIn = { oauthManager.cancelPendingSignIn() },
+            onRefreshCatalog = {
+                scope.launch {
+                    runCatching { oauthManager.fetchAvailableModels() }
+                }
+            },
+            onSelectCatalogModel = { slug ->
+                oauthManager.setSelectedModel(slug)
+                store.update { it.copy(chatGptOAuthModel = slug) }
+            },
+            onTogglePreferSplitBrain = { pref ->
+                store.update { it.copy(preferChatGptForAutonomousBrain = pref) }
+            },
+            onSignOut = {
+                oauthManager.signOut()
+                store.update { cur ->
+                    cur.copy(
+                        chatGptOAuthSignedIn = false,
+                        cloudProvider = if (cur.cloudProvider == CloudProvider.CHATGPT_OAUTH) CloudProvider.GEMINI else cur.cloudProvider
+                    )
+                }
+            }
+        )
 
         // LAYER 0 & LAYER 1: Local Routing
         SectionLabel("Layer 0 & Layer 1 · Lokal (Rp 0)")
@@ -205,110 +253,125 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val keyLabel = "${config.cloudProvider.displayName} API Key"
-            val persistedKey = when (config.cloudProvider) {
-                CloudProvider.GEMINI -> config.geminiApiKey
-                CloudProvider.ZAI_GLM -> config.glmApiKey
-                CloudProvider.OPENAI -> config.openAiApiKey
-                CloudProvider.OPENROUTER -> config.openRouterApiKey
-            }
-            var draftKey by remember(config.cloudProvider, persistedKey) { mutableStateOf(persistedKey) }
-            LaunchedEffect(draftKey, config.cloudProvider) {
-                if (draftKey == persistedKey) return@LaunchedEffect
-                delay(280L)
-                val targetProvider = config.cloudProvider
-                val toSave = draftKey
-                store.update { cur ->
-                    when (targetProvider) {
-                        CloudProvider.GEMINI -> cur.copy(geminiApiKey = toSave)
-                        CloudProvider.ZAI_GLM -> cur.copy(glmApiKey = toSave)
-                        CloudProvider.OPENAI -> cur.copy(openAiApiKey = toSave)
-                        CloudProvider.OPENROUTER -> cur.copy(openRouterApiKey = toSave)
+            if (config.cloudProvider == CloudProvider.CHATGPT_OAUTH) {
+                Text(
+                    text = if (oauthState.isSignedIn) {
+                        "Akun ChatGPT aktif (${oauthState.selectedModel}) · Tidak perlu API Key!"
+                    } else {
+                        "Ketuk tombol 'Login dengan Akun ChatGPT' pada kartu di paling atas halaman ini."
+                    },
+                    fontSize = 12.5.sp,
+                    color = if (oauthState.isSignedIn) SkydiveColors.Emerald else SkydiveColors.Amber
+                )
+            } else {
+                val keyLabel = "${config.cloudProvider.displayName} API Key"
+                val persistedKey = when (config.cloudProvider) {
+                    CloudProvider.CHATGPT_OAUTH -> ""
+                    CloudProvider.GEMINI -> config.geminiApiKey
+                    CloudProvider.ZAI_GLM -> config.glmApiKey
+                    CloudProvider.OPENAI -> config.openAiApiKey
+                    CloudProvider.OPENROUTER -> config.openRouterApiKey
+                }
+                var draftKey by remember(config.cloudProvider, persistedKey) { mutableStateOf(persistedKey) }
+                LaunchedEffect(draftKey, config.cloudProvider) {
+                    if (draftKey == persistedKey) return@LaunchedEffect
+                    delay(280L)
+                    val targetProvider = config.cloudProvider
+                    val toSave = draftKey
+                    store.update { cur ->
+                        when (targetProvider) {
+                            CloudProvider.CHATGPT_OAUTH -> cur
+                            CloudProvider.GEMINI -> cur.copy(geminiApiKey = toSave)
+                            CloudProvider.ZAI_GLM -> cur.copy(glmApiKey = toSave)
+                            CloudProvider.OPENAI -> cur.copy(openAiApiKey = toSave)
+                            CloudProvider.OPENROUTER -> cur.copy(openRouterApiKey = toSave)
+                        }
                     }
                 }
-            }
 
-            OutlinedTextField(
-                value = draftKey,
-                onValueChange = { draftKey = it },
-                label = { Text(keyLabel) },
-                singleLine = true,
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(
-                            imageVector = if (showKey) SkydiveIcons.VisibilityOff else SkydiveIcons.Visibility,
-                            contentDescription = "Tampilkan API Key"
+                OutlinedTextField(
+                    value = draftKey,
+                    onValueChange = { draftKey = it },
+                    label = { Text(keyLabel) },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) SkydiveIcons.VisibilityOff else SkydiveIcons.Visibility,
+                                contentDescription = "Tampilkan API Key"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                var draftModel by remember(config.cloudProvider, config.customModelId) { mutableStateOf(config.customModelId) }
+                LaunchedEffect(draftModel, config.cloudProvider) {
+                    if (draftModel == config.customModelId) return@LaunchedEffect
+                    delay(280L)
+                    val targetProvider = config.cloudProvider
+                    val toSave = draftModel
+                    store.update { cur ->
+                        cur.copy(
+                            customModelId = toSave,
+                            customModelsByProvider = cur.customModelsByProvider + (targetProvider to toSave)
                         )
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            var draftModel by remember(config.cloudProvider, config.customModelId) { mutableStateOf(config.customModelId) }
-            LaunchedEffect(draftModel, config.cloudProvider) {
-                if (draftModel == config.customModelId) return@LaunchedEffect
-                delay(280L)
-                val targetProvider = config.cloudProvider
-                val toSave = draftModel
-                store.update { cur ->
-                    cur.copy(
-                        customModelId = toSave,
-                        customModelsByProvider = cur.customModelsByProvider + (targetProvider to toSave)
-                    )
                 }
-            }
 
-            OutlinedTextField(
-                value = draftModel,
-                onValueChange = { draftModel = it },
-                label = { Text("Model ID Opsional (kosongkan = ${config.cloudProvider.defaultModel})") },
-                singleLine = true,
-                isError = config.customModelLooksLikeKey,
-                modifier = Modifier.fillMaxWidth()
-            )
+                OutlinedTextField(
+                    value = draftModel,
+                    onValueChange = { draftModel = it },
+                    label = { Text("Model ID Opsional (kosongkan = ${config.cloudProvider.defaultModel})") },
+                    singleLine = true,
+                    isError = config.customModelLooksLikeKey,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            // Guard against accidental API key paste in Model ID field!
-            if (config.customModelLooksLikeKey) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SkydiveColors.Amber.copy(alpha = 0.14f))
-                        .border(1.dp, SkydiveColors.Amber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = "Teks di kolom Model ID terlihat seperti API Key! Sistem otomatis mengabaikannya agar tidak error.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val misplaced = draftModel.trim().ifEmpty { config.customModelId.trim() }
-                            draftKey = misplaced
-                            draftModel = ""
-                            store.update { cur ->
-                                val moved = when (cur.cloudProvider) {
-                                    CloudProvider.GEMINI -> cur.copy(geminiApiKey = misplaced)
-                                    CloudProvider.ZAI_GLM -> cur.copy(glmApiKey = misplaced)
-                                    CloudProvider.OPENAI -> cur.copy(openAiApiKey = misplaced)
-                                    CloudProvider.OPENROUTER -> cur.copy(openRouterApiKey = misplaced)
-                                }
-                                moved.copy(
-                                    customModelId = "",
-                                    customModelsByProvider = cur.customModelsByProvider + (cur.cloudProvider to "")
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                // Guard against accidental API key paste in Model ID field!
+                if (config.customModelLooksLikeKey) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SkydiveColors.Amber.copy(alpha = 0.14f))
+                            .border(1.dp, SkydiveColors.Amber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
                     ) {
-                        Text("Pindahkan ke kolom ${config.cloudProvider.displayName} API Key")
+                        Text(
+                            text = "Teks di kolom Model ID terlihat seperti API Key! Sistem otomatis mengabaikannya agar tidak error.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val misplaced = draftModel.trim().ifEmpty { config.customModelId.trim() }
+                                draftKey = misplaced
+                                draftModel = ""
+                                store.update { cur ->
+                                    val moved = when (cur.cloudProvider) {
+                                        CloudProvider.CHATGPT_OAUTH -> cur
+                                        CloudProvider.GEMINI -> cur.copy(geminiApiKey = misplaced)
+                                        CloudProvider.ZAI_GLM -> cur.copy(glmApiKey = misplaced)
+                                        CloudProvider.OPENAI -> cur.copy(openAiApiKey = misplaced)
+                                        CloudProvider.OPENROUTER -> cur.copy(openRouterApiKey = misplaced)
+                                    }
+                                    moved.copy(
+                                        customModelId = "",
+                                        customModelsByProvider = cur.customModelsByProvider + (cur.cloudProvider to "")
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Pindahkan ke kolom ${config.cloudProvider.displayName} API Key")
+                        }
                     }
                 }
             }
@@ -316,28 +379,35 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = {
-                    val keyToTest = draftKey.trim().ifEmpty { config.activeApiKey }
-                    val modelToTest = draftModel.trim().takeIf { it.isNotEmpty() && !config.customModelLooksLikeKey }
-                        ?: config.activeModelId
-                    // Flush any in-flight debounced edits immediately so Test uses exact visible text!
-                    val targetProvider = config.cloudProvider
-                    if (draftKey != persistedKey || draftModel != config.customModelId) {
-                        store.update { cur ->
-                            val updatedKey = when (targetProvider) {
-                                CloudProvider.GEMINI -> cur.copy(geminiApiKey = draftKey)
-                                CloudProvider.ZAI_GLM -> cur.copy(glmApiKey = draftKey)
-                                CloudProvider.OPENAI -> cur.copy(openAiApiKey = draftKey)
-                                CloudProvider.OPENROUTER -> cur.copy(openRouterApiKey = draftKey)
-                            }
-                            updatedKey.copy(
-                                customModelId = draftModel,
-                                customModelsByProvider = cur.customModelsByProvider + (targetProvider to draftModel)
-                            )
-                        }
-                    }
+                    val modelToTest = config.activeModelId
                     cloudTestMsg = "Menguji koneksi ${config.cloudProvider.displayName} ($modelToTest)..."
                     cloudTestOk = null
                     scope.launch {
+                        if (config.cloudProvider == CloudProvider.CHATGPT_OAUTH) {
+                            if (!oauthState.isSignedIn) {
+                                cloudTestOk = false
+                                cloudTestMsg = "Belum login ke Akun ChatGPT."
+                                return@launch
+                            }
+                            val res = runCatching {
+                                val r = ChatGptResponsesClient(
+                                    oauthManager = oauthManager,
+                                    modelId = oauthState.selectedModel,
+                                    tier = ExecutionTier.CLOUD_FRONTIER
+                                ).decideNextAction(
+                                    systemPrompt = "Output JSON only: {\"action\":\"done\",\"answer\":\"OK\"}",
+                                    userPrompt = "Ping"
+                                )
+                                true to "ChatGPT OAuth (${oauthState.selectedModel}) aktif & merespons dalam ${r.latencyMs} ms!"
+                            }.getOrElse { e ->
+                                false to "Gagal tes ChatGPT OAuth: ${e.message?.take(120)}"
+                            }
+                            cloudTestOk = res.first
+                            cloudTestMsg = res.second
+                            return@launch
+                        }
+
+                        val keyToTest = config.activeApiKey
                         if (keyToTest.isBlank()) {
                             cloudTestOk = false
                             cloudTestMsg = "API Key ${config.cloudProvider.displayName} masih kosong."
@@ -625,6 +695,20 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             }
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
+                title = "Foto Jendela Murni Android 14+ (Bebas Bayangan Orb)",
+                subtitle = "Memotret permukaan aplikasi target saja (takeScreenshotOfWindow) sehingga Orb Sky, keyboard & notifikasi otomatis tidak ikut terfoto",
+                checked = config.enableWindowOnlyScreenshot,
+                onCheckedChange = { v -> store.update { it.copy(enableWindowOnlyScreenshot = v) } }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingToggleRow(
+                title = "Pre-Upload Layar Saat Bicara (Speculative Pre-Warm)",
+                subtitle = "Siapkan gambar layar selagi kamu berbicara agar langkah pertama langsung jalan (~0 ms tunggu foto)",
+                checked = config.enableSpeculativePrewarm,
+                onCheckedChange = { v -> store.update { it.copy(enableSpeculativePrewarm = v) } }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingToggleRow(
                 title = "Privacy Shield (Auto-Sensor Rahasia)",
                 subtitle = "Tutup otomatis password, OTP, nomor kartu & API key sebelum dikirim ke Cloud",
                 checked = config.enablePrivacyRedaction,
@@ -876,5 +960,146 @@ private fun BoxChip(
             color = if (selected) MaterialTheme.colorScheme.onSurface else ext.textSecondary,
             maxLines = 1
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatGptOAuthLoginCard(
+    oauthState: com.skydive.fold.core.llm.ChatGptAccountState,
+    preferChatGptSplitBrain: Boolean,
+    onSignInClick: () -> Unit,
+    onCancelSignIn: () -> Unit,
+    onRefreshCatalog: () -> Unit,
+    onSelectCatalogModel: (String) -> Unit,
+    onTogglePreferSplitBrain: (Boolean) -> Unit,
+    onSignOut: () -> Unit
+) {
+    val ext = LocalSkydiveColors.current
+    MinimalCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (oauthState.isSignedIn) "Akun ChatGPT Terhubung ✨" else "Login Akun Langganan ChatGPT",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = oauthState.statusMessage,
+                    fontSize = 12.5.sp,
+                    color = when {
+                        oauthState.isError -> SkydiveColors.Rose
+                        oauthState.isSignedIn -> SkydiveColors.Emerald
+                        else -> ext.textSecondary
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (oauthState.isSigningIn) {
+            OutlinedButton(
+                onClick = onCancelSignIn,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Batalkan Menunggu Login Browser")
+            }
+        } else if (!oauthState.isSignedIn) {
+            Button(
+                onClick = onSignInClick,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SkydiveColors.PipIrisButton,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = "Masuk dengan Akun ChatGPT (OAuth)",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Memakai kuota langganan akun ChatGPT-mu langsung (seperti Pip & Joyride) untuk otak visual, game, dan menggambar tanpa bayar saldo API OpenAI terpisah.",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = ext.textSecondary
+            )
+        } else {
+            SettingToggleRow(
+                title = "Split-Brain: Utamakan Otak ChatGPT untuk Agen & Game",
+                subtitle = "Gemini Live tetap melayani suara 2-arah & wake-word 'Sky', sedangkan tugas rumit, game visual & menggambar langsung memakai ${oauthState.selectedModel}",
+                checked = preferChatGptSplitBrain,
+                onCheckedChange = onTogglePreferSplitBrain
+            )
+
+            if (oauthState.availableModels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Pilih Model ChatGPT Aktif:",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    oauthState.availableModels.take(10).forEach { m ->
+                        val isSel = m.id.equals(oauthState.selectedModel, ignoreCase = true)
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSel) SkydiveColors.PipIrisButton else ext.surfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (isSel) SkydiveColors.DarkAccent else ext.border,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onSelectCatalogModel(m.id) }
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = m.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onRefreshCatalog,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Muat Model", fontSize = 12.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onSignOut,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Keluar Akun", fontSize = 12.5.sp, color = SkydiveColors.Rose)
+                }
+            }
+        }
     }
 }

@@ -243,6 +243,7 @@ Summarize the user's recent session in 2-3 ultra-compact Bahasa Indonesia senten
             add(primaryProvider)
             if (cfg.enableAutoFallback) {
                 listOf(
+                    CloudProvider.CHATGPT_OAUTH,
                     CloudProvider.ZAI_GLM,
                     CloudProvider.GEMINI,
                     CloudProvider.OPENAI,
@@ -252,11 +253,26 @@ Summarize the user's recent session in 2-3 ultra-compact Bahasa Indonesia senten
         }
         val list = mutableListOf<Pair<String, LlmClient>>()
         for (provider in orderedProviders) {
+            if (!cfg.hasCredentialsFor(provider)) continue
             val key = cfg.apiKeyFor(provider)
-            if (key.isBlank()) continue
             val isPrimary = provider == primaryProvider
             val tier = if (isPrimary) ExecutionTier.CLOUD_FRONTIER else ExecutionTier.CLOUD_FALLBACK
             when (provider) {
+                CloudProvider.CHATGPT_OAUTH -> {
+                    val oauthMgr = runCatching { com.skydive.fold.SkydiveApp.instance.chatGptOAuthManager }.getOrNull()
+                    if (oauthMgr != null && oauthMgr.hasValidAccountConfigured) {
+                        val chatGptModel = cfg.resolvedModelFor(CloudProvider.CHATGPT_OAUTH)
+                        list.add(
+                            "ChatGPT($chatGptModel)" to ChatGptResponsesClient(
+                                oauthManager = oauthMgr,
+                                modelId = chatGptModel,
+                                tier = tier,
+                                reasoningEffort = if (deepReasoning) "high" else null,
+                                realtimeChannel = runCatching { com.skydive.fold.SkydiveApp.instance.realtimePrewarmChannel }.getOrNull()
+                            )
+                        )
+                    }
+                }
                 CloudProvider.GEMINI -> {
                     val configured = cfg.resolvedModelFor(CloudProvider.GEMINI)
                     val geminiModel = if (deepReasoning && configured == CloudProvider.GEMINI.defaultModel) {

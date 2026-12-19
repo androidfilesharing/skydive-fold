@@ -25,7 +25,8 @@ interface LlmClient {
         systemPrompt: String,
         userPrompt: String,
         screenshotBase64Jpeg: String? = null,
-        recentVisualFrames: List<TimedVisualFrame> = emptyList()
+        recentVisualFrames: List<TimedVisualFrame> = emptyList(),
+        onStreamDelta: ((String) -> Unit)? = null
     ): LlmResponse
 }
 

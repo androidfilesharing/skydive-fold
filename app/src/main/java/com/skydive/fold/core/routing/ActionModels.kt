@@ -283,6 +283,14 @@ sealed interface AgentAction {
         override val label: String = statusLabel
     ) : AgentAction
 
+    data class DrawInk(
+        val strokes: List<com.skydive.fold.core.perception.SkyInkStroke>,
+        val canvasSomId: Int? = null,
+        val drawInAppCanvas: Boolean = false,
+        val title: String = "Menggambar ilustrasi",
+        override val label: String = title
+    ) : AgentAction
+
     data class Done(
         val answer: String,
         override val label: String = answer
@@ -387,7 +395,10 @@ data class LlmActionPayload(
     val remember_fact: RememberFactPayload? = null,
     val save_skill: SaveSkillPayload? = null,
     val learn_playbook: String? = null,
-    val plan: List<PlanStep>? = null
+    val plan: List<PlanStep>? = null,
+    val draw_strokes: List<List<Int>>? = null,
+    val canvas_som_id: Int? = null,
+    val draw_in_app: Boolean? = null
 )
 
 @Serializable
