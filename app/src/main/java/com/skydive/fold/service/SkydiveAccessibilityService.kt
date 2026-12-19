@@ -79,6 +79,9 @@ import com.skydive.fold.core.routing.SummonRoute
 import com.skydive.fold.core.routing.SwipeDirection
 import com.skydive.fold.core.routing.SystemKeyAction
 import com.skydive.fold.ui.overlay.OverlayCaptionAndDrawerHud
+import com.skydive.fold.ui.overlay.OverlayDrawerPhase
+import com.skydive.fold.ui.overlay.OverlayDrawerSnapshot
+import com.skydive.fold.ui.overlay.OverlayDrawerTransitionMachine
 import com.skydive.fold.ui.overlay.OverlayOrbOnly
 import com.skydive.fold.ui.overlay.VisualAnnotationOverlay
 import com.skydive.fold.ui.theme.SkydiveFoldTheme
@@ -143,6 +146,10 @@ class SkydiveAccessibilityService :
     private var captionView: ComposeView? = null
     private var captionParams: WindowManager.LayoutParams? = null
     private val showQuickDrawerFlow = MutableStateFlow(false)
+    private val drawerPhaseFlow = MutableStateFlow(OverlayDrawerPhase.HIDDEN)
+    private val drawerCloseGenerationFlow = MutableStateFlow(0)
+    private val orbTapPulseFlow = MutableStateFlow(0)
+    private val drawerMachine = OverlayDrawerTransitionMachine()
     @Volatile
     private var desiredCaptionTouchable: Boolean = false
     @Volatile
@@ -480,12 +487,14 @@ class SkydiveAccessibilityService :
                 orbPx,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = startSlot.x
                 y = startSlot.y
+                windowAnimations = 0
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 }
@@ -515,7 +524,7 @@ class SkydiveAccessibilityService :
                     if (!isDragging) {
                         longPressFired = true
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showQuickDrawerFlow.value = !showQuickDrawerFlow.value
+                        toggleCommandDrawer()
                     }
                 }
                 setOnTouchListener { v, ev ->
@@ -571,8 +580,9 @@ class SkydiveAccessibilityService :
                                         evaluateOrbAutoDodge()
                                     }
                                 }
-                            } else if (!longPressFired) {
+                            } else                             if (!longPressFired) {
                                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                orbTapPulseFlow.value = orbTapPulseFlow.value + 1
                                 handleOrbPrimaryTap()
                             }
                             isDragging = false
@@ -586,9 +596,10 @@ class SkydiveAccessibilityService :
                         else -> false
                     }
                 }
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setContent {
                     SkydiveFoldTheme {
-                        OverlayOrbOnly()
+                        OverlayOrbOnly(tapPulseFlow = orbTapPulseFlow)
                     }
                 }
             }
@@ -641,11 +652,11 @@ class SkydiveAccessibilityService :
             // Watcher 2: Lazily attach compact HUD / Quick Drawer ONLY when Live, caption, confirmation, or drawer is active!
             launch {
                 combine(
-                    showQuickDrawerFlow,
+                    drawerPhaseFlow,
                     SkydiveApp.instance.liveEngine.state,
                     SkydiveApp.instance.orchestrator.uiState
-                ) { drawer, live, ui ->
-                    computeNeedsCaptionWindow(drawer, live, ui)
+                ) { phase, live, ui ->
+                    computeNeedsCaptionWindow(phase != OverlayDrawerPhase.HIDDEN, live, ui)
                 }.distinctUntilChanged().collect { needsCap ->
                     if (!_isOverlayVisible.value) return@collect
                     if (needsCap) {
@@ -654,7 +665,7 @@ class SkydiveAccessibilityService :
                     } else {
                         captionDetachJob?.cancel()
                         captionDetachJob = launch {
-                            delay(360L)
+                            delay(if (systemAnimationsEnabled()) 220L else 0L)
                             if (!isCaptionNeededNow()) {
                                 detachCaptionView()
                             }
@@ -688,7 +699,7 @@ class SkydiveAccessibilityService :
 
     private fun isCaptionNeededNow(): Boolean {
         return computeNeedsCaptionWindow(
-            drawerOpen = showQuickDrawerFlow.value,
+            drawerOpen = drawerPhaseFlow.value != OverlayDrawerPhase.HIDDEN,
             live = SkydiveApp.instance.liveEngine.state.value,
             ui = SkydiveApp.instance.orchestrator.uiState.value
         )
@@ -753,10 +764,13 @@ class SkydiveAccessibilityService :
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = getTopSafeOrbY() + getOrbSizePx() + dpToPx(8)
+            windowAnimations = 0
             @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
@@ -768,16 +782,23 @@ class SkydiveAccessibilityService :
             setViewTreeViewModelStoreOwner(this@SkydiveAccessibilityService)
             // Tap anywhere outside Quick Drawer dismisses it cleanly!
             setOnTouchListener { _, ev ->
-                if (ev.action == android.view.MotionEvent.ACTION_OUTSIDE && showQuickDrawerFlow.value) {
-                    showQuickDrawerFlow.value = false
+                if (ev.action == android.view.MotionEvent.ACTION_OUTSIDE &&
+                    drawerPhaseFlow.value != OverlayDrawerPhase.HIDDEN
+                ) {
+                    requestCommandDrawerClose()
                 }
                 false
             }
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setContent {
                 SkydiveFoldTheme {
                     OverlayCaptionAndDrawerHud(
                         showQuickDrawerFlow = showQuickDrawerFlow,
-                        onDismissQuickDrawer = { showQuickDrawerFlow.value = false },
+                        drawerPhaseFlow = drawerPhaseFlow,
+                        drawerCloseGenerationFlow = drawerCloseGenerationFlow,
+                        animationsEnabled = systemAnimationsEnabled(),
+                        onDismissQuickDrawer = { requestCommandDrawerClose() },
+                        onDrawerExitFinished = { generation -> onCommandDrawerExitFinished(generation) },
                         onHudWindowModeChanged = { touchable, focusable ->
                             desiredCaptionTouchable = touchable
                             desiredCaptionFocusable = focusable
@@ -908,6 +929,7 @@ class SkydiveAccessibilityService :
         val isLiveActive = liveStatus != LiveConnectionStatus.DISCONNECTED && liveStatus != LiveConnectionStatus.ERROR
         val agentPhase = orchestrator.uiState.value.phase
         val isWorking = agentPhase == AgentPhase.THINKING || agentPhase == AgentPhase.ACTING
+        val drawerPhase = drawerMachine.snapshot.phase
 
         when {
             isLiveActive && liveEngine.isAiCurrentlySpeaking() -> {
@@ -916,6 +938,12 @@ class SkydiveAccessibilityService :
             }
             isLiveActive -> {
                 liveEngine.stopSession("Live session stopped")
+            }
+            drawerPhase == OverlayDrawerPhase.OPEN -> {
+                requestCommandDrawerClose()
+            }
+            drawerPhase == OverlayDrawerPhase.CLOSING -> {
+                requestCommandDrawerOpen()
             }
             isWorking -> {
                 orchestrator.stop("")
@@ -933,7 +961,48 @@ class SkydiveAccessibilityService :
 
     fun openCommandInput() {
         showOrbOverlay()
-        showQuickDrawerFlow.value = true
+        requestCommandDrawerOpen()
+    }
+
+    private fun systemAnimationsEnabled(): Boolean {
+        return Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    }
+
+    private fun publishDrawerSnapshot(snapshot: OverlayDrawerSnapshot) {
+        drawerPhaseFlow.value = snapshot.phase
+        drawerCloseGenerationFlow.value = snapshot.closeGeneration
+        showQuickDrawerFlow.value = snapshot.phase == OverlayDrawerPhase.OPEN
+    }
+
+    private fun requestCommandDrawerOpen() {
+        drawerMachine.setAnimationsEnabled(systemAnimationsEnabled())
+        publishDrawerSnapshot(drawerMachine.open())
+        captionDetachJob?.cancel()
+        ensureCaptionViewAttached()
+    }
+
+    private fun requestCommandDrawerClose() {
+        drawerMachine.setAnimationsEnabled(systemAnimationsEnabled())
+        val snapshot = drawerMachine.close()
+        publishDrawerSnapshot(snapshot)
+        if (snapshot.detachNow && !isCaptionNeededNow()) {
+            detachCaptionView()
+        }
+    }
+
+    private fun toggleCommandDrawer() {
+        when (drawerMachine.snapshot.phase) {
+            OverlayDrawerPhase.OPEN -> requestCommandDrawerClose()
+            OverlayDrawerPhase.CLOSING, OverlayDrawerPhase.HIDDEN -> requestCommandDrawerOpen()
+        }
+    }
+
+    private fun onCommandDrawerExitFinished(generation: Int) {
+        val snapshot = drawerMachine.onCloseAnimationFinished(generation)
+        publishDrawerSnapshot(snapshot)
+        if (snapshot.detachNow && !isCaptionNeededNow()) {
+            detachCaptionView()
+        }
     }
 
     fun launchProviderSummon(
@@ -1127,7 +1196,7 @@ class SkydiveAccessibilityService :
         uiHandler.removeCallbacks(autoDodgeRunnable)
         orbMoveAnimator?.cancel()
         orbMoveAnimator = null
-        showQuickDrawerFlow.value = false
+        publishDrawerSnapshot(drawerMachine.reset())
         val wm = overlayWindowManager
         orbView?.let { v ->
             runCatching { v.disposeComposition() }
