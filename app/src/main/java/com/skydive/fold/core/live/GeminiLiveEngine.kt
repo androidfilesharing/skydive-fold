@@ -307,6 +307,13 @@ class GeminiLiveEngine(
             return
         }
         val cfg = configStore.config.value
+        if (cfg.provider != com.skydive.fold.core.llm.LlmProviderKind.GEMINI) {
+            _state.value = LiveSessionState(
+                status = LiveConnectionStatus.ERROR,
+                errorMessage = "Live voice requires Google Gemini. Use the command input for ${cfg.provider.label}."
+            )
+            return
+        }
         if (cfg.geminiApiKey.trim().isBlank()) {
             _state.value = LiveSessionState(
                 status = LiveConnectionStatus.ERROR,
@@ -367,6 +374,13 @@ class GeminiLiveEngine(
 
     fun startSession(enableMic: Boolean = true, initialTextPrompt: String? = null) {
         val cfg = configStore.config.value
+        if (cfg.provider != com.skydive.fold.core.llm.LlmProviderKind.GEMINI) {
+            _state.value = LiveSessionState(
+                status = LiveConnectionStatus.ERROR,
+                errorMessage = "Live voice requires Google Gemini. Use the command input for ${cfg.provider.label}."
+            )
+            return
+        }
         val apiKey = cfg.geminiApiKey.trim()
         if (apiKey.isBlank()) {
             _state.value = LiveSessionState(

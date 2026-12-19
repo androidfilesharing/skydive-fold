@@ -117,6 +117,38 @@ class AgentOrchestrator(
         }
     }
 
+    fun showSetupMessage(headline: String, detail: String) {
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.ERROR,
+                statusHeadline = headline,
+                detailMessage = detail
+            )
+        }
+    }
+
+    fun showLoadingMessage(headline: String) {
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.THINKING,
+                statusHeadline = headline,
+                detailMessage = ""
+            )
+        }
+    }
+
+    fun clearLoadingMessage() {
+        _uiState.update { s ->
+            if (s.phase == AgentPhase.THINKING && s.statusHeadline.startsWith("Loading")) {
+                s.copy(
+                    phase = AgentPhase.IDLE,
+                    statusHeadline = "",
+                    detailMessage = ""
+                )
+            } else s
+        }
+    }
+
     fun clearTransientMessage() {
         _uiState.update { s ->
             if (s.phase == AgentPhase.DONE || s.phase == AgentPhase.IDLE || s.phase == AgentPhase.ERROR) {
@@ -301,6 +333,27 @@ class AgentOrchestrator(
                     )
                 }
                 return
+            }
+
+            if (cfg.provider == LlmProviderKind.ON_DEVICE_GGUF && !LocalGgufRuntime.isLoaded()) {
+                _uiState.update {
+                    it.copy(
+                        phase = AgentPhase.THINKING,
+                        statusHeadline = "Loading GGUF model...",
+                        detailMessage = cfg.localGgufFileName
+                    )
+                }
+                val (loaded, loadMsg) = LocalGgufRuntime.load(cfg)
+                if (!loaded) {
+                    _uiState.update {
+                        it.copy(
+                            phase = AgentPhase.ERROR,
+                            statusHeadline = "Could not load GGUF model",
+                            detailMessage = loadMsg
+                        )
+                    }
+                    return
+                }
             }
 
             val client = LlmClientFactory.create(cfg)

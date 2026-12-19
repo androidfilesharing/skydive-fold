@@ -59,6 +59,7 @@ import com.skydive.fold.core.fold.OrbPositionPlanner
 import com.skydive.fold.core.fold.PixelRect
 import com.skydive.fold.core.live.LiveConnectionStatus
 import com.skydive.fold.core.live.LiveSessionState
+import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.RawAccessibilityElement
@@ -73,6 +74,8 @@ import com.skydive.fold.core.routing.AgentUiState
 import com.skydive.fold.core.routing.DeepIntentKind
 import com.skydive.fold.core.routing.DeviceExecutorBridge
 import com.skydive.fold.core.routing.LiveTargetLockOn
+import com.skydive.fold.core.routing.ProviderLaunchPolicy
+import com.skydive.fold.core.routing.SummonRoute
 import com.skydive.fold.core.routing.SwipeDirection
 import com.skydive.fold.core.routing.SystemKeyAction
 import com.skydive.fold.ui.overlay.OverlayCaptionAndDrawerHud
@@ -922,9 +925,62 @@ class SkydiveAccessibilityService :
                 orchestrator.clearTransientMessage()
             }
             else -> {
-                // Direct 1-tap Skydive Live launch from ANY app via BAL-exempt AccessibilityService context!
                 voice.stopHandsFree()
-                liveEngine.toggleLiveSession(launcherContext = this)
+                launchProviderSummon(launcherContext = this)
+            }
+        }
+    }
+
+    fun openCommandInput() {
+        showOrbOverlay()
+        showQuickDrawerFlow.value = true
+    }
+
+    fun launchProviderSummon(
+        launcherContext: Context? = this,
+        initialPrompt: String? = null,
+        skipProjectionPrompt: Boolean = false
+    ) {
+        val app = SkydiveApp.instance
+        val cfg = app.configStore.config.value
+        when (val route = ProviderLaunchPolicy.routeForSummon(cfg)) {
+            SummonRoute.GEMINI_LIVE -> {
+                app.liveEngine.toggleLiveSession(
+                    launcherContext = launcherContext,
+                    initialPrompt = initialPrompt,
+                    skipProjectionPrompt = skipProjectionPrompt
+                )
+            }
+            SummonRoute.COMMAND_INPUT -> {
+                val clean = initialPrompt?.trim().orEmpty()
+                if (cfg.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF &&
+                    !LocalGgufRuntime.isLoaded()
+                ) {
+                    app.orchestrator.showLoadingMessage("Loading GGUF model...")
+                    serviceScope.launch {
+                        val (ok, msg) = LocalGgufRuntime.load(cfg)
+                        if (!ok) {
+                            app.orchestrator.showSetupMessage("Could not load GGUF model", msg)
+                            return@launch
+                        }
+                        app.orchestrator.clearLoadingMessage()
+                        if (clean.isNotBlank()) {
+                            app.orchestrator.submitCommand(clean)
+                        } else {
+                            openCommandInput()
+                        }
+                    }
+                } else if (clean.isNotBlank()) {
+                    app.orchestrator.submitCommand(clean)
+                } else {
+                    openCommandInput()
+                }
+            }
+            SummonRoute.BLOCKED_GEMINI_KEY,
+            SummonRoute.BLOCKED_PROVIDER_KEY,
+            SummonRoute.BLOCKED_GGUF_MODEL -> {
+                val message = ProviderLaunchPolicy.blockedMessage(route, cfg)
+                app.orchestrator.showSetupMessage(message, message)
             }
         }
     }

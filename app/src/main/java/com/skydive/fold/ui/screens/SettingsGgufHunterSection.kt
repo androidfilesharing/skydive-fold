@@ -8,14 +8,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,10 +24,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.SkydiveApp
@@ -48,6 +51,10 @@ import com.skydive.fold.core.llm.ImportedGguf
 import com.skydive.fold.core.llm.LocalGgufModelStore
 import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.LocalGgufSettings
+import com.skydive.fold.ui.components.SkydiveButtonLabel
+import com.skydive.fold.ui.components.SkydiveEqualButtonRow
+import com.skydive.fold.ui.components.SkydiveOutlinedButton
+import com.skydive.fold.ui.components.SkydiveTonalButton
 import com.skydive.fold.ui.theme.LocalSkydiveColors
 import com.skydive.fold.ui.theme.SkydiveColors
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +136,11 @@ fun SettingsGgufHunterSection(
         }
 
         Text("Recommended for This Device", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             GgufHunterFilter.entries.forEach { chip ->
                 val selected = filter == chip
                 Text(
@@ -142,12 +153,17 @@ fun SettingsGgufHunterSection(
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (selected) MaterialTheme.colorScheme.onSurface else ext.textSecondary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 32.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(if (selected) MaterialTheme.colorScheme.surface else ext.surfaceElevated)
-                        .border(1.dp, if (selected) ext.border else ext.surfaceElevated, RoundedCornerShape(10.dp))
+                        .border(1.dp, if (selected) ext.border else ext.surfaceElevated, RoundedCornerShape(999.dp))
                         .clickable { filter = chip }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 )
             }
         }
@@ -168,11 +184,11 @@ fun SettingsGgufHunterSection(
                     color = ext.textSecondary
                 )
                 if (filter != GgufHunterFilter.ALL) {
-                    OutlinedButton(
+                    SkydiveOutlinedButton(
+                        label = "Show all models",
                         onClick = { filter = GgufHunterFilter.ALL },
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Show all models") }
+                    )
                 }
             }
         }
@@ -216,13 +232,14 @@ fun SettingsGgufHunterSection(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text("Search Hugging Face") },
+            placeholder = { Text("Search Hugging Face GGUFs (e.g. Qwen3, Dolphin)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        OutlinedButton(
+        SkydiveTonalButton(
+            label = "Search",
             onClick = {
-                if (query.isBlank()) return@OutlinedButton
+                if (query.isBlank()) return@SkydiveTonalButton
                 busy = true
                 scope.launch {
                     val result = runCatching { HuggingFaceGgufClient.search(query) }
@@ -238,9 +255,8 @@ fun SettingsGgufHunterSection(
                 }
             },
             enabled = !busy && query.isNotBlank(),
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Search Hugging Face") }
+        )
 
         searchResults.forEach { repo ->
             Column(
@@ -263,7 +279,13 @@ fun SettingsGgufHunterSection(
                     }
                     .padding(12.dp)
             ) {
-                Text(repo.repoId, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    repo.repoId,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text("${repo.downloads} downloads", fontSize = 12.sp, color = ext.textSecondary)
             }
             if (expandedRepo == repo.repoId) {
@@ -312,11 +334,11 @@ fun SettingsGgufHunterSection(
                 progress = { if (p.totalBytes <= 0L) 0f else p.downloadedBytes.toFloat() / p.totalBytes.toFloat() },
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedButton(
+            SkydiveOutlinedButton(
+                label = "Cancel",
                 onClick = { downloader?.cancel() },
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Cancel") }
+            )
         }
 
         if (downloaded.isNotEmpty()) {
@@ -366,6 +388,7 @@ private fun emptyFilterMessage(filter: GgufHunterFilter): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HunterModelCard(
     title: String,
@@ -387,14 +410,29 @@ private fun HunterModelCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-        Text(subtitle, fontSize = 12.sp, color = ext.textSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            title,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            subtitle,
+            fontSize = 12.sp,
+            color = ext.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             if (rating != null) {
-                Text(
-                    rating.label,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                HunterBadge(
+                    label = rating.label,
                     color = when (rating) {
                         GgufFitRating.BEST_FIT -> SkydiveColors.Emerald
                         GgufFitRating.FITS -> SkydiveColors.Sky
@@ -404,30 +442,56 @@ private fun HunterModelCard(
                 )
             }
             tags.forEach { tag ->
-                Text(
-                    tag,
-                    fontSize = 12.sp,
+                HunterBadge(
+                    label = tag,
                     color = if (tag == "Uncensored") SkydiveColors.Amber else SkydiveColors.Sky
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+        SkydiveEqualButtonRow {
+            SkydiveOutlinedButton(
                 onClick = onAction,
                 enabled = enabled,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text(actionLabel) }
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                SkydiveButtonLabel(text = actionLabel, fontSize = 13.sp)
+            }
             if (secondaryLabel != null && onSecondary != null) {
-                OutlinedButton(
+                SkydiveOutlinedButton(
                     onClick = onSecondary,
                     enabled = enabled,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) { Text(secondaryLabel) }
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    SkydiveButtonLabel(text = secondaryLabel, fontSize = 13.sp)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun HunterBadge(
+    label: String,
+    color: Color
+) {
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = color,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    )
 }
 
 private fun applyHunterSelection(
