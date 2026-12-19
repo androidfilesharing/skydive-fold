@@ -266,7 +266,7 @@ fun OverlayCaptionAndDrawerHud(
             uiState.phase == AgentPhase.AWAITING_CONFIRMATION ->
                 uiState.pendingConfirmation?.description ?: "Konfirmasi aksi"
             else -> ""
-        }
+        }.trim()
     }
 
     val showCompactJoyrideCapsule = isLiveActive && !showQuickInput && activeCaptionText.isBlank() && !needsInteraction

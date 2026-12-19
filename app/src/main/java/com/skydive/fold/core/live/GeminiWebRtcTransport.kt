@@ -115,6 +115,9 @@ class GeminiWebRtcTransport(
     private var closed = false
 
     @Volatile
+    private var hasConnectedOnce = false
+
+    @Volatile
     private var activeModel: String = ""
 
     private val httpClient = SkydiveHttpClient.shared.newBuilder()
@@ -163,48 +166,17 @@ class GeminiWebRtcTransport(
         voiceName: String,
         enableMic: Boolean
     ): ConnectOutcome {
-        // 1. Create Live Interaction via POST /v1beta/interactions
+        // 1. Create Live Interaction via POST /v1beta/interactions (flat Interactions API tool format: {"type":"function", ...})
+        // Skip optional speech_config that v1beta rejects on duplex models so first POST returns HTTP 200 immediately!
+        val flatTools = convertToInteractionsTools(functionDeclarations)
         val createBody = buildJsonObject {
             put("model", model)
             put("store", false)
             put("system_instruction", systemInstruction)
-            put(
-                "tools",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("function_declarations", functionDeclarations)
-                        }
-                    )
-                }
-            )
-            putJsonObject("generation_config") {
-                put("response_modalities", buildJsonArray { add(JsonPrimitive("AUDIO")) })
-                putJsonObject("speech_config") {
-                    putJsonObject("voice_config") {
-                        putJsonObject("prebuilt_voice_config") {
-                            put("voice_name", voiceName)
-                        }
-                    }
-                }
-            }
+            put("tools", flatTools)
         }.toString()
 
-        val createReq = Request.Builder()
-            .url("${AgentConfig.GEMINI_BASE_URL}/interactions")
-            .header("x-goog-api-key", apiKey)
-            .post(createBody.toRequestBody(JSON_MEDIA))
-            .build()
-
-        val createResp = runCatching {
-            withContext(Dispatchers.IO) {
-                httpClient.newCall(createReq).awaitResponse().use { r ->
-                    r.code to (r.body?.string().orEmpty())
-                }
-            }
-        }.getOrElse { e ->
-            return ConnectOutcome.FallbackToWebSocket("interactions create network error: ${e.message}")
-        }
+        val createResp = postCreateInteraction(apiKey, createBody)
 
         if (createResp.first !in 200..299) {
             return ConnectOutcome.FallbackToWebSocket(
@@ -285,16 +257,18 @@ class GeminiWebRtcTransport(
                     Log.d(TAG, "WebRTC PeerConnectionState -> $newState")
                     when (newState) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
+                            hasConnectedOnce = true
                             activeModel = model
+                            Log.i(TAG, "WebRTC CONNECTED (dc=${eventsChannel?.label()}:${eventsChannel?.state()})")
                             callbacks.onConnected(model)
                             startScreenVideoPushLoop()
                         }
                         PeerConnection.PeerConnectionState.FAILED -> {
-                            if (!closed) callbacks.onDisconnected("Koneksi WebRTC terputus", true)
+                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("Koneksi WebRTC terputus", true)
                         }
                         PeerConnection.PeerConnectionState.DISCONNECTED,
                         PeerConnection.PeerConnectionState.CLOSED -> {
-                            if (!closed) callbacks.onDisconnected("Sesi WebRTC ditutup", false)
+                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("Sesi WebRTC ditutup", false)
                         }
                         else -> Unit
                     }
@@ -309,7 +283,8 @@ class GeminiWebRtcTransport(
                 override fun onRemoveStream(stream: MediaStream) {}
                 override fun onRenegotiationNeeded() {}
                 override fun onDataChannel(dc: DataChannel) {
-                    if (dc.label() == "events") {
+                    Log.i(TAG, "Server opened DataChannel label=${dc.label()} state=${dc.state()}")
+                    if (dc.label() == "events" || eventsChannel == null || eventsChannel?.state() != DataChannel.State.OPEN) {
                         attachEventsChannel(dc)
                     }
                 }
@@ -374,6 +349,9 @@ class GeminiWebRtcTransport(
             val answerSdp = exchangeSdpWithGoogle(normalizedPath, ephemeralToken, localSdp)
                 ?: return ConnectOutcome.FallbackToWebSocket("SDP :webrtc handshake failed")
 
+            val mLines = answerSdp.lineSequence().filter { it.startsWith("m=") }.joinToString(" | ")
+            Log.i(TAG, "WebRTC answer SDP media lines: $mLines")
+
             awaitSdp {
                 peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answerSdp))
             }
@@ -385,45 +363,98 @@ class GeminiWebRtcTransport(
         }
     }
 
+    private suspend fun postCreateInteraction(apiKey: String, body: String): Pair<Int, String> {
+        val req = Request.Builder()
+            .url("${AgentConfig.GEMINI_BASE_URL}/interactions")
+            .header("x-goog-api-key", apiKey)
+            .post(body.toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                httpClient.newCall(req).awaitResponse().use { r ->
+                    r.code to (r.body?.string().orEmpty())
+                }
+            }
+        }.getOrElse { e ->
+            -1 to "interactions create network error: ${e.message}"
+        }
+    }
+
+    /**
+     * Converts Gemini Bidi `functionDeclarations` (UPPERCASE schema types) into Google Interactions API
+     * flat `tools` array (`{"type":"function","name":...,"description":...,"parameters":{"type":"object",...}}`).
+     */
+    private fun convertToInteractionsTools(decls: JsonArray): JsonArray = buildJsonArray {
+        for (el in decls) {
+            val obj = el.jsonObject
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: continue
+            val desc = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val params = obj["parameters"]?.jsonObject
+            add(
+                buildJsonObject {
+                    put("type", "function")
+                    put("name", name)
+                    if (desc.isNotBlank()) put("description", desc)
+                    if (params != null) {
+                        put("parameters", normalizeJsonSchemaTypes(params))
+                    } else {
+                        putJsonObject("parameters") {
+                            put("type", "object")
+                            putJsonObject("properties") {}
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun normalizeJsonSchemaTypes(obj: JsonObject): JsonObject = buildJsonObject {
+        for ((k, v) in obj) {
+            when {
+                k == "type" && v is JsonPrimitive -> put(k, v.content.lowercase())
+                v is JsonObject -> put(k, normalizeJsonSchemaTypes(v))
+                else -> put(k, v)
+            }
+        }
+    }
+
     private suspend fun exchangeSdpWithGoogle(
         normalizedPath: String,
         tokenOrKey: String,
         offerSdp: String
     ): String? = withContext(Dispatchers.IO) {
         val url = "${AgentConfig.GEMINI_BASE_URL}/$normalizedPath:webrtc"
-        // Primary: JSON envelope {"sdp": "..."}
-        val jsonPayload = buildJsonObject { put("sdp", offerSdp) }.toString()
-        val reqJson = Request.Builder()
+        // Google Live Interactions API v1beta expects {"offer_sdp": "..."} and returns {"answer_sdp": "..."}!
+        val primaryPayload = buildJsonObject { put("offer_sdp", offerSdp) }.toString()
+        val reqPrimary = Request.Builder()
             .url(url)
             .header("x-goog-api-key", tokenOrKey)
-            .post(jsonPayload.toRequestBody(JSON_MEDIA))
+            .post(primaryPayload.toRequestBody(JSON_MEDIA))
             .build()
 
         val first = runCatching {
-            httpClient.newCall(reqJson).awaitResponse().use { r -> r.code to r.body?.string().orEmpty() }
+            httpClient.newCall(reqPrimary).awaitResponse().use { r -> r.code to r.body?.string().orEmpty() }
         }.getOrNull()
 
         if (first != null && first.first in 200..299) {
             return@withContext extractAnswerSdp(first.second)
         }
+        Log.w(TAG, ":webrtc offer_sdp failed code=${first?.first} body=${first?.second?.take(180)}")
 
-        // Retry with raw application/sdp if server requires SDP content-type
-        if (first == null || first.first == 400 || first.first == 415) {
-            val reqSdp = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", tokenOrKey)
-                .post(offerSdp.toRequestBody(SDP_MEDIA))
-                .build()
-            val second = runCatching {
-                httpClient.newCall(reqSdp).awaitResponse().use { r -> r.code to r.body?.string().orEmpty() }
-            }.getOrNull()
-            if (second != null && second.first in 200..299) {
-                return@withContext extractAnswerSdp(second.second)
-            }
-            Log.w(TAG, ":webrtc SDP retry failed code=${second?.first} body=${second?.second?.take(120)}")
-        } else {
-            Log.w(TAG, ":webrtc JSON failed code=${first.first} body=${first.second.take(120)}")
+        // Secondary fallback in case server variant expects {"sdp": "..."}
+        val fallbackPayload = buildJsonObject { put("sdp", offerSdp) }.toString()
+        val reqFallback = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", tokenOrKey)
+            .post(fallbackPayload.toRequestBody(JSON_MEDIA))
+            .build()
+        val second = runCatching {
+            httpClient.newCall(reqFallback).awaitResponse().use { r -> r.code to r.body?.string().orEmpty() }
+        }.getOrNull()
+        if (second != null && second.first in 200..299) {
+            return@withContext extractAnswerSdp(second.second)
         }
+        Log.w(TAG, ":webrtc sdp fallback failed code=${second?.first} body=${second?.second?.take(180)}")
         null
     }
 
@@ -431,7 +462,8 @@ class GeminiWebRtcTransport(
         val trimmed = body.trim()
         if (trimmed.startsWith("v=0")) return trimmed
         val obj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return null
-        return obj["sdp"]?.jsonPrimitive?.contentOrNull
+        return obj["answer_sdp"]?.jsonPrimitive?.contentOrNull
+            ?: obj["sdp"]?.jsonPrimitive?.contentOrNull
             ?: obj["answer"]?.jsonPrimitive?.contentOrNull
             ?: obj["answer"]?.jsonObject?.get("sdp")?.jsonPrimitive?.contentOrNull
     }
@@ -439,18 +471,22 @@ class GeminiWebRtcTransport(
     private fun attachEventsChannel(dc: DataChannel) {
         eventsChannel?.unregisterObserver()
         eventsChannel = dc
+        Log.i(TAG, "Attached DataChannel label=${dc.label()} initialState=${dc.state()}")
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) {}
             override fun onStateChange() {
-                Log.d(TAG, "WebRTC events DataChannel state=${dc.state()}")
-                if (dc.state() == DataChannel.State.CLOSED && !closed) {
+                Log.i(TAG, "WebRTC DataChannel[${dc.label()}] state=${dc.state()}")
+                if (dc.state() == DataChannel.State.CLOSED && hasConnectedOnce && !closed) {
                     callbacks.onDisconnected("DataChannel ditutup", false)
                 }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (closed || buffer.binary) return
-                val text = Charsets.UTF_8.decode(buffer.data).toString()
+                if (closed) return
+                val dup = buffer.data.slice()
+                val bytes = ByteArray(dup.remaining())
+                dup.get(bytes)
+                val text = bytes.toString(Charsets.UTF_8)
                 handleDataChannelEvent(text)
             }
         })
@@ -461,20 +497,34 @@ class GeminiWebRtcTransport(
         val eventType = obj["event_type"]?.jsonPrimitive?.contentOrNull
             ?: obj["type"]?.jsonPrimitive?.contentOrNull
             ?: ""
+        if (eventType != "output.audio.append") {
+            Log.d(TAG, "WebRTC DC recv [$eventType]: ${raw.take(220)}")
+        }
 
         when (eventType) {
-            "output.transcript.delta", "output.transcript" -> {
-                val txt = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val isFinal = eventType == "output.transcript" ||
+            "output.transcript.delta", "output.transcript", "output.transcript.stop" -> {
+                val txt = obj["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["text"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val source = obj["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val isFinal = eventType != "output.transcript.delta" ||
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
-                    callbacks.onAiSpeakingState(!isFinal)
-                    callbacks.onAiTranscript(txt, isFinal)
+                    if (source == "user") {
+                        callbacks.onUserTranscript(txt, isFinal)
+                    } else {
+                        callbacks.onAiSpeakingState(!isFinal)
+                        callbacks.onAiTranscript(txt, isFinal)
+                    }
+                } else if (eventType == "output.transcript.stop" && source != "user") {
+                    callbacks.onAiSpeakingState(false)
                 }
             }
 
             "input.transcript.delta", "input.transcript" -> {
-                val txt = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val txt = obj["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["text"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
                 val isFinal = eventType == "input.transcript" ||
                     obj["transcription_type"]?.jsonPrimitive?.contentOrNull == "final"
                 if (txt.isNotBlank()) {
@@ -484,23 +534,24 @@ class GeminiWebRtcTransport(
 
             "content.delta" -> {
                 val delta = obj["delta"]?.jsonObject ?: obj
-                val txt = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (txt.isNotBlank()) {
-                    callbacks.onAiSpeakingState(true)
-                    callbacks.onAiTranscript(txt, false)
+                val deltaType = delta["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (deltaType == "function_call") {
+                    dispatchFunctionCall(delta)
+                } else {
+                    val txt = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (txt.isNotBlank()) {
+                        callbacks.onAiSpeakingState(true)
+                        callbacks.onAiTranscript(txt, false)
+                    }
                 }
             }
 
-            "function_call" -> {
-                val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val args = obj["arguments"]?.jsonObject
-                    ?: obj["args"]?.jsonObject
-                    ?: JsonObject(emptyMap())
-                if (name.isNotBlank()) {
-                    callbacks.onFunctionCall(callId, name, args)
-                }
+            "function_call", "tool_call" -> {
+                dispatchFunctionCall(obj)
+            }
+
+            "output.interrupted" -> {
+                callbacks.onAiSpeakingState(false)
             }
 
             "interaction.status_update" -> {
@@ -520,6 +571,19 @@ class GeminiWebRtcTransport(
                     ?: "WebRTC event error"
                 Log.w(TAG, "WebRTC server event error: $msg")
             }
+        }
+    }
+
+    private fun dispatchFunctionCall(obj: JsonObject) {
+        val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull
+            ?: obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val args = obj["arguments"]?.jsonObject
+            ?: obj["args"]?.jsonObject
+            ?: JsonObject(emptyMap())
+        if (name.isNotBlank()) {
+            Log.i(TAG, "WebRTC function_call: $name($args) callId=$callId")
+            callbacks.onFunctionCall(callId, name, args)
         }
     }
 
@@ -576,24 +640,28 @@ class GeminiWebRtcTransport(
 
     private fun startScreenVideoPushLoop() {
         videoPushJob?.cancel()
+        // CRITICAL: org.webrtc.VideoSource silently drops ALL onFrameCaptured() calls until onCapturerStarted(true) is signaled!
+        runCatching { videoSource?.capturerObserver?.onCapturerStarted(true) }
+        var frameCount = 0
         videoPushJob = frameScope.launch {
             while (isActive && !closed) {
                 val bmp = runCatching { callbacks.captureVideoBitmap() }.getOrNull()
                 if (bmp != null && !bmp.isRecycled) {
                     try {
-                        pushBitmapFrame(bmp)
+                        frameCount++
+                        pushBitmapFrame(bmp, frameCount)
                     } catch (t: Throwable) {
                         Log.w(TAG, "Video frame push warning: ${t.message}")
                     } finally {
                         runCatching { bmp.recycle() }
                     }
                 }
-                delay(900L) // ~1.1 FPS matches Gemini Live native video cadence with low battery/CPU!
+                delay(950L) // ~1.05 FPS matches Gemini Live native video cadence with low battery/CPU!
             }
         }
     }
 
-    private fun pushBitmapFrame(source: Bitmap) {
+    private fun pushBitmapFrame(source: Bitmap, frameNum: Int) {
         val observer = videoSource?.capturerObserver ?: return
         val maxEdge = 640
         val longEdge = max(source.width, source.height)
@@ -612,6 +680,9 @@ class GeminiWebRtcTransport(
             val frame = VideoFrame(i420, 0, SystemClock.elapsedRealtimeNanos())
             try {
                 observer.onFrameCaptured(frame)
+                if (frameNum == 1 || frameNum % 15 == 0) {
+                    Log.i(TAG, "Pushed WebRTC screen video frame #$frameNum (${scaled.width}x${scaled.height})")
+                }
             } finally {
                 frame.release()
             }
@@ -683,6 +754,7 @@ class GeminiWebRtcTransport(
     private fun disposePeerOnly() {
         videoPushJob?.cancel()
         videoPushJob = null
+        runCatching { videoSource?.capturerObserver?.onCapturerStopped() }
         runCatching { micTrack?.setEnabled(false) }
         runCatching { screenTrack?.setEnabled(false) }
         runCatching { eventsChannel?.unregisterObserver() }
