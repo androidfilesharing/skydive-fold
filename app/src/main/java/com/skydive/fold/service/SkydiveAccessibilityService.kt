@@ -35,6 +35,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
@@ -2076,7 +2077,8 @@ class SkydiveAccessibilityService :
                     detachOrbOverlay()
                 },
                 moveOrb = { posHint -> moveOrbToPosition(posHint) },
-                enterBankingMode = { enterBankingSafeMode() }
+                enterBankingMode = { enterBankingSafeMode() },
+                closePipWindow = { closePictureInPictureOrPlayer() }
             )
 
             is AgentAction.Wait -> {
@@ -2326,6 +2328,154 @@ class SkydiveAccessibilityService :
                 return
             }
         }
+    }
+
+    /**
+     * Reliably closes any Android Picture-in-Picture (PiP) floating video (YouTube, Netflix, WhatsApp, etc.)
+     * OR collapses & closes YouTube's in-app watch player / mini-player in 1 clean step!
+     * (KEYCODE_MEDIA_PAUSE is already dispatched right before this method so audio stops immediately.)
+     */
+    private suspend fun closePictureInPictureOrPlayer(): String {
+        val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
+
+        fun findPipRect(): Rect? {
+            val allWins = runCatching { windows }.getOrNull().orEmpty()
+            val pipWin = allWins.firstOrNull { w ->
+                runCatching { w.isInPictureInPictureMode }.getOrDefault(false)
+            } ?: return null
+            val r = Rect()
+            pipWin.getBoundsInScreen(r)
+            return if (!r.isEmpty) r else null
+        }
+
+        fun findCloseButtonNode(
+            node: AccessibilityNodeInfo?,
+            restrictToRect: Rect?,
+            depth: Int = 0
+        ): Pair<AccessibilityNodeInfo, Rect>? {
+            if (node == null || depth > 14) return null
+            val label = buildString {
+                node.contentDescription?.let { append(it).append(' ') }
+                node.text?.let { append(it) }
+            }.trim().lowercase()
+            val isCloseMatch = label.isNotEmpty() && (
+                label == "x" ||
+                    label == "close" ||
+                    label == "tutup" ||
+                    label.contains("close player") ||
+                    label.contains("tutup pemutar") ||
+                    label.contains("close video") ||
+                    label.contains("tutup video") ||
+                    label.contains("close window") ||
+                    label.contains("tutup jendela") ||
+                    label.contains("dismiss") ||
+                    label.contains("tutup gambar") ||
+                    label.contains("exit picture") ||
+                    label.contains("keluar dari gambar") ||
+                    label.startsWith("close ") ||
+                    label.startsWith("tutup ")
+                )
+            if (isCloseMatch && (node.isClickable || node.isVisibleToUser)) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty && r.width() in 16..420 && r.height() in 16..420) {
+                    if (restrictToRect == null || Rect.intersects(restrictToRect, r)) {
+                        return node to r
+                    }
+                }
+            }
+            val count = node.childCount
+            for (i in 0 until count) {
+                val child = node.getChild(i) ?: continue
+                val found = findCloseButtonNode(child, restrictToRect, depth + 1)
+                if (found != null) return found
+            }
+            return null
+        }
+
+        suspend fun tryClickCloseButton(restrictRect: Rect?): Boolean {
+            val match = withContext(Dispatchers.Main) {
+                val allWins = runCatching { windows }.getOrNull().orEmpty()
+                var hit: Pair<AccessibilityNodeInfo, Rect>? = null
+                for (w in allWins) {
+                    val pkg = runCatching { w.root?.packageName?.toString().orEmpty() }.getOrDefault("")
+                    if (pkg == packageName) continue
+                    val root = runCatching { w.root }.getOrNull() ?: continue
+                    hit = findCloseButtonNode(root, restrictRect)
+                    if (hit != null) break
+                }
+                if (hit == null) {
+                    val activeRoot = findTargetAppRootWindow()
+                    if (activeRoot != null) {
+                        hit = findCloseButtonNode(activeRoot, restrictRect)
+                    }
+                }
+                hit?.let { (node, rect) ->
+                    val clicked = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                    clicked to rect
+                }
+            } ?: return false
+            if (match.first) return true
+            return performTap(match.second.exactCenterX(), match.second.exactCenterY())
+        }
+
+        // 1. Picture-in-Picture (PiP) floating video window
+        val pipRect = withContext(Dispatchers.Main) { findPipRect() }
+        if (pipRect != null) {
+            // Wake PiP controls with 1 center tap, then click its Close (X) button
+            performTap(pipRect.exactCenterX(), pipRect.exactCenterY())
+            delay(280L)
+            val expandedRect = Rect(pipRect).apply { inset(-40, -40) }
+            if (tryClickCloseButton(expandedRect)) {
+                delay(280L)
+                val stillOpen = withContext(Dispatchers.Main) { findPipRect() != null }
+                if (!stillOpen) return "Video PiP ditutup"
+            }
+            // Fallback 1: Smooth slow drag to One UI bottom-center [ X ] dismiss target
+            val targetX = geom.widthPx * 0.50f
+            val targetY = geom.heightPx * 0.905f
+            performDrag(pipRect.exactCenterX(), pipRect.exactCenterY(), targetX, targetY, durationMs = 740L)
+            delay(300L)
+            val stillOpenAfterDrag = withContext(Dispatchers.Main) { findPipRect() != null }
+            if (!stillOpenAfterDrag) return "Video PiP ditutup"
+
+            // Fallback 2: Wake PiP controls & tap YouTube PiP's standard top-right X corner
+            val latestRect = withContext(Dispatchers.Main) { findPipRect() } ?: return "Video PiP ditutup"
+            performTap(latestRect.exactCenterX(), latestRect.exactCenterY())
+            delay(260L)
+            val insetPx = (26f * resources.displayMetrics.density).coerceAtMost(latestRect.width() * 0.25f)
+            performTap(latestRect.right - insetPx, latestRect.top + insetPx)
+            delay(260L)
+            return if (withContext(Dispatchers.Main) { findPipRect() == null }) {
+                "Video PiP ditutup"
+            } else {
+                "Video dijeda (gagal menutup jendela PiP secara otomatis)"
+            }
+        }
+
+        // 2. In-app YouTube watch player or mini-player (audio already paused via KEYCODE_MEDIA_PAUSE)
+        val fgPkg = withContext(Dispatchers.Main) {
+            findTargetAppRootWindow()?.packageName?.toString().orEmpty()
+        }
+        if (tryClickCloseButton(null)) {
+            return "Pemutar video ditutup"
+        }
+        if (fgPkg.contains("youtube", ignoreCase = true)) {
+            // Collapse YouTube watch player into mini-player, then click mini-player Close (X)
+            performDrag(
+                geom.widthPx * 0.50f,
+                geom.heightPx * 0.22f,
+                geom.widthPx * 0.50f,
+                geom.heightPx * 0.72f,
+                durationMs = 380L
+            )
+            delay(360L)
+            if (tryClickCloseButton(null)) {
+                return "Video YouTube ditutup"
+            }
+            return "Video YouTube dijeda dan diperkecil"
+        }
+        return "Video / media dijeda"
     }
 
     private suspend fun performTap(x: Float, y: Float): Boolean {

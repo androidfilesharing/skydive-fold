@@ -93,7 +93,8 @@ class DeviceControlManager(
         pasteIntoFocusedInput: suspend () -> Boolean,
         hideOrb: () -> Unit = {},
         moveOrb: (String) -> String = { "Posisi orb diperbarui" },
-        enterBankingMode: () -> Unit = {}
+        enterBankingMode: () -> Unit = {},
+        closePipWindow: suspend () -> String = { "Media dijeda" }
     ): String {
         return when (action.kind) {
             DeviceControlKind.VOLUME_UP -> adjustVolume(action.valueStr, raise = true, steps = action.valueInt)
@@ -107,6 +108,12 @@ class DeviceControlManager(
             DeviceControlKind.RINGER_NORMAL -> setRingerMode(AudioManager.RINGER_MODE_NORMAL, "Mode dering normal")
 
             DeviceControlKind.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "play-pause", "Media dijeda / dilanjutkan")
+            DeviceControlKind.MEDIA_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, "pause", "Video / media dijeda")
+            DeviceControlKind.MEDIA_STOP -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP, "stop", "Video / media dihentikan")
+            DeviceControlKind.CLOSE_PIP -> {
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, "pause", "Media dijeda")
+                closePipWindow()
+            }
             DeviceControlKind.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "next", "Lompat ke lagu berikutnya")
             DeviceControlKind.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "previous", "Kembali ke lagu sebelumnya")
 

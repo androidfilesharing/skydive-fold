@@ -2,6 +2,11 @@ package com.skydive.fold.core.live
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.skydive.fold.core.config.AgentConfig
@@ -133,6 +138,12 @@ class GeminiWebRtcTransport(
     @Volatile
     private var activeModel: String = ""
 
+    @Volatile
+    private var audioModeOwned = false
+
+    @Volatile
+    private var savedAudioMode = AudioManager.MODE_NORMAL
+
     private val httpClient = SkydiveHttpClient.shared.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -231,9 +242,18 @@ class GeminiWebRtcTransport(
         // 3. Initialize Android WebRTC PeerConnection with hardware AEC/NS Opus audio + Screen video track + "events" DataChannel
         try {
             ensureWebRtcInitialized(context)
+            if (enableMic) {
+                activateCommunicationAudioMode()
+            }
             val egl = EglBase.create().also { eglBase = it }
             val adm = if (enableMic) {
+                val voiceAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
                 JavaAudioDeviceModule.builder(context.applicationContext)
+                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    .setAudioAttributes(voiceAttrs)
                     .setUseHardwareAcousticEchoCanceler(true)
                     .setUseHardwareNoiseSuppressor(true)
                     .createAudioDeviceModule()
@@ -839,6 +859,62 @@ class GeminiWebRtcTransport(
         return withTimeout(8_000L) { deferred.await() }
     }
 
+    private fun activateCommunicationAudioMode() {
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val curMode = am.mode
+            if (curMode == AudioManager.MODE_IN_CALL || curMode == AudioManager.MODE_RINGTONE) {
+                Log.w(TAG, "Skipping MODE_IN_COMMUNICATION because active phone call detected (mode=$curMode)")
+                return
+            }
+            if (!audioModeOwned) {
+                savedAudioMode = curMode
+                audioModeOwned = true
+            }
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val externalHeadset = devices.firstOrNull { d ->
+                    d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val target = externalHeadset ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (target != null) {
+                    val ok = am.setCommunicationDevice(target)
+                    Log.i(TAG, "WebRTC HW-AEC audio active: MODE_IN_COMMUNICATION -> deviceType=${target.type} ok=$ok")
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+                Log.i(TAG, "WebRTC HW-AEC audio active: MODE_IN_COMMUNICATION (legacy speakerphone)")
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "activateCommunicationAudioMode warning: ${e.message}")
+        }
+    }
+
+    private fun restoreAudioMode() {
+        if (!audioModeOwned) return
+        audioModeOwned = false
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = savedAudioMode
+            }
+            Log.i(TAG, "WebRTC audio mode restored to $savedAudioMode")
+        }.onFailure { e ->
+            Log.w(TAG, "restoreAudioMode warning: ${e.message}")
+        }
+    }
+
     private fun disposePeerOnly() {
         transcriptSources.clear()
         pendingFunctionSteps.clear()
@@ -866,6 +942,7 @@ class GeminiWebRtcTransport(
         factory = null
         runCatching { eglBase?.release() }
         eglBase = null
+        restoreAudioMode()
     }
 
     override fun close() {
