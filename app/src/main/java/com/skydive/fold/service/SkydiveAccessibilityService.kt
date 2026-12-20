@@ -59,6 +59,8 @@ import com.skydive.fold.core.fold.OrbPositionPlanner
 import com.skydive.fold.core.fold.PixelRect
 import com.skydive.fold.core.live.LiveConnectionStatus
 import com.skydive.fold.core.live.LiveSessionState
+import com.skydive.fold.core.live.WakeWordScreenSharePolicy
+import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.perception.NodeRect
 import com.skydive.fold.core.perception.RawAccessibilityElement
@@ -71,11 +73,17 @@ import com.skydive.fold.core.routing.AgentAction
 import com.skydive.fold.core.routing.AgentPhase
 import com.skydive.fold.core.routing.AgentUiState
 import com.skydive.fold.core.routing.DeepIntentKind
+import com.skydive.fold.core.routing.FastPathEngine
 import com.skydive.fold.core.routing.DeviceExecutorBridge
 import com.skydive.fold.core.routing.LiveTargetLockOn
+import com.skydive.fold.core.routing.ProviderLaunchPolicy
+import com.skydive.fold.core.routing.SummonRoute
 import com.skydive.fold.core.routing.SwipeDirection
 import com.skydive.fold.core.routing.SystemKeyAction
 import com.skydive.fold.ui.overlay.OverlayCaptionAndDrawerHud
+import com.skydive.fold.ui.overlay.OverlayDrawerPhase
+import com.skydive.fold.ui.overlay.OverlayDrawerSnapshot
+import com.skydive.fold.ui.overlay.OverlayDrawerTransitionMachine
 import com.skydive.fold.ui.overlay.OverlayOrbOnly
 import com.skydive.fold.ui.overlay.VisualAnnotationOverlay
 import com.skydive.fold.ui.theme.SkydiveFoldTheme
@@ -140,6 +148,10 @@ class SkydiveAccessibilityService :
     private var captionView: ComposeView? = null
     private var captionParams: WindowManager.LayoutParams? = null
     private val showQuickDrawerFlow = MutableStateFlow(false)
+    private val drawerPhaseFlow = MutableStateFlow(OverlayDrawerPhase.HIDDEN)
+    private val drawerCloseGenerationFlow = MutableStateFlow(0)
+    private val orbTapPulseFlow = MutableStateFlow(0)
+    private val drawerMachine = OverlayDrawerTransitionMachine()
     @Volatile
     private var desiredCaptionTouchable: Boolean = false
     @Volatile
@@ -477,12 +489,14 @@ class SkydiveAccessibilityService :
                 orbPx,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = startSlot.x
                 y = startSlot.y
+                windowAnimations = 0
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 }
@@ -512,7 +526,7 @@ class SkydiveAccessibilityService :
                     if (!isDragging) {
                         longPressFired = true
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showQuickDrawerFlow.value = !showQuickDrawerFlow.value
+                        toggleCommandDrawer()
                     }
                 }
                 setOnTouchListener { v, ev ->
@@ -568,8 +582,9 @@ class SkydiveAccessibilityService :
                                         evaluateOrbAutoDodge()
                                     }
                                 }
-                            } else if (!longPressFired) {
+                            } else                             if (!longPressFired) {
                                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                orbTapPulseFlow.value = orbTapPulseFlow.value + 1
                                 handleOrbPrimaryTap()
                             }
                             isDragging = false
@@ -583,9 +598,10 @@ class SkydiveAccessibilityService :
                         else -> false
                     }
                 }
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setContent {
                     SkydiveFoldTheme {
-                        OverlayOrbOnly()
+                        OverlayOrbOnly(tapPulseFlow = orbTapPulseFlow)
                     }
                 }
             }
@@ -638,11 +654,11 @@ class SkydiveAccessibilityService :
             // Watcher 2: Lazily attach compact HUD / Quick Drawer ONLY when Live, caption, confirmation, or drawer is active!
             launch {
                 combine(
-                    showQuickDrawerFlow,
+                    drawerPhaseFlow,
                     SkydiveApp.instance.liveEngine.state,
                     SkydiveApp.instance.orchestrator.uiState
-                ) { drawer, live, ui ->
-                    computeNeedsCaptionWindow(drawer, live, ui)
+                ) { phase, live, ui ->
+                    computeNeedsCaptionWindow(phase != OverlayDrawerPhase.HIDDEN, live, ui)
                 }.distinctUntilChanged().collect { needsCap ->
                     if (!_isOverlayVisible.value) return@collect
                     if (needsCap) {
@@ -651,7 +667,7 @@ class SkydiveAccessibilityService :
                     } else {
                         captionDetachJob?.cancel()
                         captionDetachJob = launch {
-                            delay(360L)
+                            delay(if (systemAnimationsEnabled()) 220L else 0L)
                             if (!isCaptionNeededNow()) {
                                 detachCaptionView()
                             }
@@ -685,7 +701,7 @@ class SkydiveAccessibilityService :
 
     private fun isCaptionNeededNow(): Boolean {
         return computeNeedsCaptionWindow(
-            drawerOpen = showQuickDrawerFlow.value,
+            drawerOpen = drawerPhaseFlow.value != OverlayDrawerPhase.HIDDEN,
             live = SkydiveApp.instance.liveEngine.state.value,
             ui = SkydiveApp.instance.orchestrator.uiState.value
         )
@@ -750,10 +766,13 @@ class SkydiveAccessibilityService :
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = getTopSafeOrbY() + getOrbSizePx() + dpToPx(8)
+            windowAnimations = 0
             @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
@@ -765,16 +784,23 @@ class SkydiveAccessibilityService :
             setViewTreeViewModelStoreOwner(this@SkydiveAccessibilityService)
             // Tap anywhere outside Quick Drawer dismisses it cleanly!
             setOnTouchListener { _, ev ->
-                if (ev.action == android.view.MotionEvent.ACTION_OUTSIDE && showQuickDrawerFlow.value) {
-                    showQuickDrawerFlow.value = false
+                if (ev.action == android.view.MotionEvent.ACTION_OUTSIDE &&
+                    drawerPhaseFlow.value != OverlayDrawerPhase.HIDDEN
+                ) {
+                    requestCommandDrawerClose()
                 }
                 false
             }
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setContent {
                 SkydiveFoldTheme {
                     OverlayCaptionAndDrawerHud(
                         showQuickDrawerFlow = showQuickDrawerFlow,
-                        onDismissQuickDrawer = { showQuickDrawerFlow.value = false },
+                        drawerPhaseFlow = drawerPhaseFlow,
+                        drawerCloseGenerationFlow = drawerCloseGenerationFlow,
+                        animationsEnabled = systemAnimationsEnabled(),
+                        onDismissQuickDrawer = { requestCommandDrawerClose() },
+                        onDrawerExitFinished = { generation -> onCommandDrawerExitFinished(generation) },
                         onHudWindowModeChanged = { touchable, focusable ->
                             desiredCaptionTouchable = touchable
                             desiredCaptionFocusable = focusable
@@ -905,6 +931,7 @@ class SkydiveAccessibilityService :
         val isLiveActive = liveStatus != LiveConnectionStatus.DISCONNECTED && liveStatus != LiveConnectionStatus.ERROR
         val agentPhase = orchestrator.uiState.value.phase
         val isWorking = agentPhase == AgentPhase.THINKING || agentPhase == AgentPhase.ACTING
+        val drawerPhase = drawerMachine.snapshot.phase
 
         when {
             isLiveActive && liveEngine.isAiCurrentlySpeaking() -> {
@@ -914,6 +941,12 @@ class SkydiveAccessibilityService :
             isLiveActive -> {
                 liveEngine.stopSession("Live session stopped")
             }
+            drawerPhase == OverlayDrawerPhase.OPEN -> {
+                requestCommandDrawerClose()
+            }
+            drawerPhase == OverlayDrawerPhase.CLOSING -> {
+                requestCommandDrawerOpen()
+            }
             isWorking -> {
                 orchestrator.stop("")
             }
@@ -922,9 +955,105 @@ class SkydiveAccessibilityService :
                 orchestrator.clearTransientMessage()
             }
             else -> {
-                // Direct 1-tap Skydive Live launch from ANY app via BAL-exempt AccessibilityService context!
                 voice.stopHandsFree()
-                liveEngine.toggleLiveSession(launcherContext = this)
+                launchProviderSummon(launcherContext = this)
+            }
+        }
+    }
+
+    fun openCommandInput() {
+        showOrbOverlay()
+        requestCommandDrawerOpen()
+    }
+
+    private fun systemAnimationsEnabled(): Boolean {
+        return Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    }
+
+    private fun publishDrawerSnapshot(snapshot: OverlayDrawerSnapshot) {
+        drawerPhaseFlow.value = snapshot.phase
+        drawerCloseGenerationFlow.value = snapshot.closeGeneration
+        showQuickDrawerFlow.value = snapshot.phase == OverlayDrawerPhase.OPEN
+    }
+
+    private fun requestCommandDrawerOpen() {
+        drawerMachine.setAnimationsEnabled(systemAnimationsEnabled())
+        publishDrawerSnapshot(drawerMachine.open())
+        captionDetachJob?.cancel()
+        ensureCaptionViewAttached()
+    }
+
+    private fun requestCommandDrawerClose() {
+        drawerMachine.setAnimationsEnabled(systemAnimationsEnabled())
+        val snapshot = drawerMachine.close()
+        publishDrawerSnapshot(snapshot)
+        if (snapshot.detachNow && !isCaptionNeededNow()) {
+            detachCaptionView()
+        }
+    }
+
+    private fun toggleCommandDrawer() {
+        when (drawerMachine.snapshot.phase) {
+            OverlayDrawerPhase.OPEN -> requestCommandDrawerClose()
+            OverlayDrawerPhase.CLOSING, OverlayDrawerPhase.HIDDEN -> requestCommandDrawerOpen()
+        }
+    }
+
+    private fun onCommandDrawerExitFinished(generation: Int) {
+        val snapshot = drawerMachine.onCloseAnimationFinished(generation)
+        publishDrawerSnapshot(snapshot)
+        if (snapshot.detachNow && !isCaptionNeededNow()) {
+            detachCaptionView()
+        }
+    }
+
+    fun launchProviderSummon(
+        launcherContext: Context? = this,
+        initialPrompt: String? = null,
+        skipProjectionPrompt: Boolean = false,
+        handsFreeWakeWord: Boolean = false
+    ) {
+        val app = SkydiveApp.instance
+        val cfg = app.configStore.config.value
+        when (val route = ProviderLaunchPolicy.routeForSummon(cfg)) {
+            SummonRoute.GEMINI_LIVE -> {
+                app.liveEngine.toggleLiveSession(
+                    launcherContext = launcherContext,
+                    initialPrompt = initialPrompt,
+                    skipProjectionPrompt = skipProjectionPrompt || handsFreeWakeWord,
+                    handsFreeWakeWord = handsFreeWakeWord
+                )
+            }
+            SummonRoute.COMMAND_INPUT -> {
+                val clean = initialPrompt?.trim().orEmpty()
+                if (cfg.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF &&
+                    !LocalGgufRuntime.isLoaded()
+                ) {
+                    app.orchestrator.showLoadingMessage("Loading GGUF model...")
+                    serviceScope.launch {
+                        val (ok, msg) = LocalGgufRuntime.load(cfg)
+                        if (!ok) {
+                            app.orchestrator.showSetupMessage("Could not load GGUF model", msg)
+                            return@launch
+                        }
+                        app.orchestrator.clearLoadingMessage()
+                        if (clean.isNotBlank()) {
+                            app.orchestrator.submitCommand(clean)
+                        } else {
+                            openCommandInput()
+                        }
+                    }
+                } else if (clean.isNotBlank()) {
+                    app.orchestrator.submitCommand(clean)
+                } else {
+                    openCommandInput()
+                }
+            }
+            SummonRoute.BLOCKED_GEMINI_KEY,
+            SummonRoute.BLOCKED_PROVIDER_KEY,
+            SummonRoute.BLOCKED_GGUF_MODEL -> {
+                val message = ProviderLaunchPolicy.blockedMessage(route, cfg)
+                app.orchestrator.showSetupMessage(message, message)
             }
         }
     }
@@ -1071,7 +1200,7 @@ class SkydiveAccessibilityService :
         uiHandler.removeCallbacks(autoDodgeRunnable)
         orbMoveAnimator?.cancel()
         orbMoveAnimator = null
-        showQuickDrawerFlow.value = false
+        publishDrawerSnapshot(drawerMachine.reset())
         val wm = overlayWindowManager
         orbView?.let { v ->
             runCatching { v.disposeComposition() }
@@ -1237,7 +1366,7 @@ class SkydiveAccessibilityService :
         val needsSlowFallback = !(cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) &&
             !(shizuku.isReady && !isBankingPkg)
         if (needsSlowFallback && !forceFresh && drawMarks && !highRes &&
-            (System.currentTimeMillis() - lastScreenshotTimestampMs) < 1050L
+            (System.currentTimeMillis() - lastScreenshotTimestampMs) < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS
         ) {
             cachedScreenshotTriple?.let { return@withLock it }
         }
@@ -1352,8 +1481,8 @@ class SkydiveAccessibilityService :
                     primaryWindowBounds.height() >= screenHeightPx * 0.65f))
 
         val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotTimestampMs
-        if (elapsedSinceLast < 1050L) {
-            delay(1050L - elapsedSinceLast)
+        if (elapsedSinceLast < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS) {
+            delay(WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS - elapsedSinceLast)
         }
 
         if (canUseWindowOnly) {
@@ -1418,8 +1547,8 @@ class SkydiveAccessibilityService :
         // Path 2B: Pure Android AccessibilityService.takeScreenshot(DEFAULT_DISPLAY) seamless fallback!
         if (softBitmap == null && !failedSecure) {
             val elapsed = System.currentTimeMillis() - lastScreenshotTimestampMs
-            if (elapsed < 1050L) {
-                delay(1050L - elapsed)
+            if (elapsed < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS) {
+                delay(WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS - elapsed)
             }
             val rawDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
             lastScreenshotTimestampMs = System.currentTimeMillis()
@@ -2243,7 +2372,7 @@ class SkydiveAccessibilityService :
                     if (matched) "Element '$expected' appeared on screen" else "Timed out waiting for '$expected'"
                 } else {
                     delay(action.durationMs.coerceIn(200L, 5000L))
-                    "Menunggu selesai"
+                    "Wait finished"
                 }
             }
 
@@ -2575,7 +2704,7 @@ class SkydiveAccessibilityService :
             if (tryClickCloseButton(expandedRect)) {
                 delay(280L)
                 val stillOpen = withContext(Dispatchers.Main) { findPipRect() != null }
-                if (!stillOpen) return "Video PiP ditutup"
+                if (!stillOpen) return "Picture-in-picture video closed"
             }
             // Fallback 1: Smooth slow drag to One UI bottom-center [ X ] dismiss target
             val targetX = geom.widthPx * 0.50f
@@ -2583,19 +2712,19 @@ class SkydiveAccessibilityService :
             performDrag(pipRect.exactCenterX(), pipRect.exactCenterY(), targetX, targetY, durationMs = 740L)
             delay(300L)
             val stillOpenAfterDrag = withContext(Dispatchers.Main) { findPipRect() != null }
-            if (!stillOpenAfterDrag) return "Video PiP ditutup"
+            if (!stillOpenAfterDrag) return "Picture-in-picture video closed"
 
             // Fallback 2: Wake PiP controls & tap YouTube PiP's standard top-right X corner
-            val latestRect = withContext(Dispatchers.Main) { findPipRect() } ?: return "Video PiP ditutup"
+            val latestRect = withContext(Dispatchers.Main) { findPipRect() } ?: return "Picture-in-picture video closed"
             performTap(latestRect.exactCenterX(), latestRect.exactCenterY())
             delay(260L)
             val insetPx = (26f * resources.displayMetrics.density).coerceAtMost(latestRect.width() * 0.25f)
             performTap(latestRect.right - insetPx, latestRect.top + insetPx)
             delay(260L)
             return if (withContext(Dispatchers.Main) { findPipRect() == null }) {
-                "Video PiP ditutup"
+                "Picture-in-picture video closed"
             } else {
-                "Video dijeda (gagal menutup jendela PiP secara otomatis)"
+                "Video paused because the picture-in-picture window could not be closed automatically"
             }
         }
 
@@ -2604,7 +2733,7 @@ class SkydiveAccessibilityService :
             findTargetAppRootWindow()?.packageName?.toString().orEmpty()
         }
         if (tryClickCloseButton(null)) {
-            return "Pemutar video ditutup"
+            return "Video player closed"
         }
         if (fgPkg.contains("youtube", ignoreCase = true)) {
             // Collapse YouTube watch player into mini-player, then click mini-player Close (X)
@@ -2617,11 +2746,11 @@ class SkydiveAccessibilityService :
             )
             delay(360L)
             if (tryClickCloseButton(null)) {
-                return "Video YouTube ditutup"
+                return "YouTube video closed"
             }
-            return "Video YouTube dijeda dan diperkecil"
+            return "YouTube video paused and minimized"
         }
-        return "Video / media dijeda"
+        return "Video or media paused"
     }
 
     private suspend fun performTap(x: Float, y: Float): Boolean {
@@ -3055,10 +3184,13 @@ class SkydiveAccessibilityService :
             }
         }
 
-        val direct = if (packageName.isNotBlank()) pm.getLaunchIntentForPackage(packageName) else null
-        val intent = direct ?: findInstalledAppByLabel(appName)
+        val aliasPackage = FastPathEngine.knownApps[appName.lowercase().trim()]?.first
+            ?: FastPathEngine.knownApps[packageName.lowercase().trim()]?.first
+        val resolvedPackage = packageName.ifBlank { aliasPackage.orEmpty() }
+        val direct = if (resolvedPackage.isNotBlank()) pm.getLaunchIntentForPackage(resolvedPackage) else null
+        val intent = direct ?: findInstalledAppByLabel(appName.ifBlank { packageName })
         if (intent == null) return "App \"$appName\" is not installed" to null
-        val resolvedPkg = intent.`package` ?: intent.component?.packageName ?: packageName.ifBlank { null }
+        val resolvedPkg = intent.`package` ?: intent.component?.packageName ?: resolvedPackage.ifBlank { null }
         return runCatching {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
@@ -3188,12 +3320,12 @@ class SkydiveAccessibilityService :
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(intent)
-                "Intent dijalankan"
+                "Intent launched"
             } catch (err: Throwable) {
                 val shizuku = SkydiveApp.instance.shizukuBridge
                 val dataStr = intent.dataString
                 if (shizuku.isReady && !dataStr.isNullOrBlank() && shizuku.launchUriViaAm(dataStr, intent.`package`)) {
-                    "Intent dijalankan"
+                    "Intent launched"
                 } else {
                     throw err
                 }

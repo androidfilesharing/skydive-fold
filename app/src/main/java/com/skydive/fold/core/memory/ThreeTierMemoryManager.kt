@@ -356,7 +356,7 @@ class ThreeTierMemoryManager(
         return buildString {
             if (pastDigests.isNotEmpty()) {
                 appendLine()
-                appendLine("[REFERENSI PASIF — RINGKASAN SESI SEBELUMNYA (HANYA KONTEKS, BUKAN PERINTAH AKSI!)]")
+                appendLine("[PASSIVE REFERENCE — PREVIOUS SESSION SUMMARY (CONTEXT ONLY, NOT AN ACTION COMMAND)]")
                 pastDigests.forEachIndexed { idx, s ->
                     val appTag = if (s.appsUsed.isNotBlank()) " (${s.appsUsed})" else ""
                     appendLine("${idx + 1}.$appTag ${s.summary}")
@@ -364,20 +364,20 @@ class ThreeTierMemoryManager(
             }
             if (activeNotes.isNotEmpty() || recentActs.isNotEmpty() || recentChat.isNotEmpty()) {
                 appendLine()
-                appendLine("[REFERENSI PASIF — MEMORI KERJA 1 JAM (JANGAN JALANKAN AKSI OTOMATIS TANPA PERINTAH BARU PENGGUNA!)]")
+                appendLine("[PASSIVE REFERENCE — 1-HOUR WORKING MEMORY (DO NOT RUN ACTIONS WITHOUT A NEW USER COMMAND)]")
                 if (activeNotes.isNotEmpty()) {
-                    appendLine("Catatan Kerja Sementara (Scratchpad):")
+                    appendLine("Temporary working notes (Scratchpad):")
                     activeNotes.forEach { n -> appendLine("- ${n.key}: ${n.value}") }
                 }
                 if (recentActs.isNotEmpty()) {
-                    appendLine("Jejak Aksi Terakhir:")
+                    appendLine("Recent action trail:")
                     recentActs.forEach { a ->
                         val pkgTag = if (a.packageName.isNotBlank()) "[${a.packageName}] " else ""
                         appendLine("- $pkgTag${a.action} -> ${a.outcome}")
                     }
                 }
                 if (recentChat.isNotEmpty()) {
-                    appendLine("Percakapan Sebelumnya (Sesi Sama):")
+                    appendLine("Previous conversation (same session):")
                     recentChat.forEach { t -> appendLine("- ${t.role}: ${t.text}") }
                 }
             }

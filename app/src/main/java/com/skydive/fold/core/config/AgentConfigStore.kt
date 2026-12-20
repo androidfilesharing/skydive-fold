@@ -2,6 +2,7 @@ package com.skydive.fold.core.config
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.skydive.fold.core.live.GeminiLiveVoices
 import com.skydive.fold.core.llm.LlmProviderKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,7 +46,7 @@ data class AgentConfig(
     val enablePrivacyRedaction: Boolean = true,
     val enableGlidingCursor: Boolean = true,
     val enableWakeWord: Boolean = true,
-    val requireProjectionOnWakeWord: Boolean = true,
+    val autoShareScreenOnWakeWord: Boolean = true,
     val autoDuckMediaDuringLive: Boolean = true,
     val enableShizukuBackend: Boolean = false,
     val enableMediaProjectionVision: Boolean = true,
@@ -61,7 +62,8 @@ data class AgentConfig(
     val localThreads: Int = 4,
     val localMaxTokens: Int = 384,
     val localTemperature: Float = 0.2f,
-    val localGpuLayers: Int = 0
+    val localGpuLayers: Int = 0,
+    val localInferenceCustomized: Boolean = false
 ) {
     val extraSensitivePackageSet: Set<String>
         get() = extraSensitivePackages.split(',', '\n', ';')
@@ -242,7 +244,7 @@ class AgentConfigStore(context: Context) {
                 ?: LlmProviderKind.ANTHROPIC.defaultModel,
             enableFastPath = prefs.getBoolean("enable_fast_path", true),
             enableLiveWebRtc = prefs.getBoolean("enable_live_webrtc", true),
-            geminiLiveVoice = prefs.getString("gemini_live_voice", "Aoede") ?: "Aoede",
+            geminiLiveVoice = GeminiLiveVoices.idForStored(prefs.getString("gemini_live_voice", "Aoede") ?: "Aoede"),
             defaultMode = mode,
             confirmSensitiveActions = prefs.getBoolean("confirm_sensitive", true),
             confirmCountdownSeconds = 0,
@@ -252,7 +254,7 @@ class AgentConfigStore(context: Context) {
             enablePrivacyRedaction = prefs.getBoolean("enable_privacy_redaction", true),
             enableGlidingCursor = prefs.getBoolean("enable_gliding_cursor", true),
             enableWakeWord = loadedWakeWord,
-            requireProjectionOnWakeWord = prefs.getBoolean("require_projection_on_wake_word", true),
+            autoShareScreenOnWakeWord = prefs.getBoolean("auto_share_screen_on_wake_word", true),
             autoDuckMediaDuringLive = prefs.getBoolean("auto_volume_dip_live_v3", true),
             enableShizukuBackend = prefs.getBoolean("enable_shizuku_backend", false),
             enableMediaProjectionVision = prefs.getBoolean("enable_media_projection_vision", true),
@@ -268,7 +270,8 @@ class AgentConfigStore(context: Context) {
             localThreads = prefs.getInt("local_threads", 4),
             localMaxTokens = prefs.getInt("local_max_tokens", 384),
             localTemperature = prefs.getFloat("local_temp", 0.2f),
-            localGpuLayers = prefs.getInt("local_gpu_layers", 0)
+            localGpuLayers = prefs.getInt("local_gpu_layers", 0),
+            localInferenceCustomized = prefs.getBoolean("local_inference_customized", false)
         )
         if (autoHealed) save(configObj)
         return configObj
@@ -276,7 +279,7 @@ class AgentConfigStore(context: Context) {
 
     private fun save(c: AgentConfig) {
         prefs.edit()
-            .putInt("prefs_version", 8)
+            .putInt("prefs_version", 9)
             .putString("llm_provider", c.provider.name)
             .putString("gemini_key", encryptCached("gemini_key", c.geminiApiKey, prefs.getString("gemini_key", "") ?: ""))
             .putString("openai_key", encryptCached("openai_key", c.openaiApiKey, prefs.getString("openai_key", "") ?: ""))
@@ -298,7 +301,7 @@ class AgentConfigStore(context: Context) {
             .putBoolean("enable_privacy_redaction", c.enablePrivacyRedaction)
             .putBoolean("enable_gliding_cursor", c.enableGlidingCursor)
             .putBoolean("enable_wake_word", c.enableWakeWord)
-            .putBoolean("require_projection_on_wake_word", c.requireProjectionOnWakeWord)
+            .putBoolean("auto_share_screen_on_wake_word", c.autoShareScreenOnWakeWord)
             .putBoolean("auto_volume_dip_live_v3", c.autoDuckMediaDuringLive)
             .putBoolean("enable_shizuku_backend", c.enableShizukuBackend)
             .putBoolean("enable_media_projection_vision", c.enableMediaProjectionVision)
@@ -315,6 +318,7 @@ class AgentConfigStore(context: Context) {
             .putInt("local_max_tokens", c.localMaxTokens)
             .putFloat("local_temp", c.localTemperature)
             .putInt("local_gpu_layers", c.localGpuLayers)
+            .putBoolean("local_inference_customized", c.localInferenceCustomized)
             .apply()
     }
 }

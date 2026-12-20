@@ -48,6 +48,39 @@ object LocalGgufModelStore {
         File(modelDir(context), MMPROJ_FILE).delete()
     }
 
+    fun modelsDir(context: Context): File = modelDir(context)
+
+    fun libraryDir(context: Context): File = File(modelDir(context), "library").apply { mkdirs() }
+
+    fun safeLibraryName(fileName: String): String {
+        val base = fileName.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return if (cleaned.lowercase().endsWith(".gguf")) cleaned else "$cleaned.gguf"
+    }
+
+    fun listDownloaded(context: Context): List<ImportedGguf> {
+        return libraryDir(context).listFiles()
+            ?.filter { it.isFile && it.name.lowercase().endsWith(".gguf") && !it.name.lowercase().endsWith(".gguf.part") }
+            ?.sortedBy { it.name.lowercase() }
+            ?.map {
+                ImportedGguf(
+                    path = it.absolutePath,
+                    fileName = it.name,
+                    sizeBytes = it.length(),
+                    sourceUri = it.absolutePath
+                )
+            }
+            .orEmpty()
+    }
+
+    fun deleteDownloaded(context: Context, path: String): Boolean {
+        val file = File(path)
+        val library = libraryDir(context).canonicalFile
+        val target = runCatching { file.canonicalFile }.getOrNull() ?: return false
+        if (!target.path.startsWith(library.path)) return false
+        return target.delete()
+    }
+
     private fun importGguf(context: Context, uri: Uri, destName: String): ImportedGguf {
         persistReadPermission(context, uri)
         val displayName = queryDisplayName(context, uri).ifBlank { destName }

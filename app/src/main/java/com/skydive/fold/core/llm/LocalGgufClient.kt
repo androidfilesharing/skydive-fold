@@ -20,8 +20,15 @@ class LocalGgufClient(
         onStreamDelta: ((String) -> Unit)?
     ): LlmResponse = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
-        val localSystem = LocalGgufPromptFormatter.localSystemPrompt(systemPrompt)
-        val truncatedUser = LocalGgufPromptFormatter.truncateUserPrompt(userPrompt, 12_000)
+        val localSystem = if (systemPrompt.contains("package_or_name")) {
+            systemPrompt
+        } else {
+            LocalGgufPromptFormatter.localSystemPrompt(systemPrompt)
+        }
+        val truncatedUser = LocalGgufPromptFormatter.truncateUserPrompt(
+            userPrompt,
+            LocalGgufSettings.ON_DEVICE_UI_CHAR_BUDGET + 800
+        )
         val (loaded, loadMsg) = LocalGgufRuntime.load(config)
         if (!loaded) {
             throw IllegalStateException(loadMsg)
@@ -34,6 +41,7 @@ class LocalGgufClient(
         }
         onStreamDelta?.invoke(raw)
         val payload = LocalGgufPromptFormatter.parseActionJson(raw)
+        runCatching { Log.i(TAG, "On-device GGUF output chars=${raw.length} action=${payload.action}") }
         LlmResponse(
             payload = payload,
             estimatedCostUsd = 0.0,

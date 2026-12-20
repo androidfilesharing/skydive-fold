@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,11 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.SkydiveApp
@@ -127,9 +129,8 @@ fun HomeScreen(
             statusTitle = when {
                 liveState.isActive && liveState.aiTranscript.isNotBlank() && liveState.aiTranscript != "Ready" -> liveState.aiTranscript
                 liveState.isActive -> "Live is on — speak or tap the Orb to interrupt"
-                !config.hasInferenceReady && config.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF ->
-                    "Select a GGUF model in Settings to start"
-                !config.hasInferenceReady -> "Add an API key in Settings to start"
+                !config.hasInferenceReady -> com.skydive.fold.core.routing.ProviderLaunchPolicy.readinessStatus(config)
+                config.hasInferenceReady -> com.skydive.fold.core.routing.ProviderLaunchPolicy.readinessStatus(config)
                 else -> homeMood.greetingBubble
             },
             brainLabel = brainBadge
@@ -139,18 +140,21 @@ fun HomeScreen(
             orbVisible = orbVisible,
             liveActive = liveState.isActive,
             liveReady = config.hasInferenceReady || config.hasGeminiLiveReady,
-            setupHint = if (config.provider == com.skydive.fold.core.llm.LlmProviderKind.ON_DEVICE_GGUF) {
-                "Select a GGUF model in Settings to enable offline Skydive."
-            } else {
-                "Add an API key in Settings to enable Skydive."
-            },
+            geminiLiveReady = config.hasGeminiLiveReady,
+            setupHint = com.skydive.fold.core.routing.ProviderLaunchPolicy.setupHint(config),
+            readinessStatus = com.skydive.fold.core.routing.ProviderLaunchPolicy.readinessStatus(config),
+            orbHint = com.skydive.fold.core.routing.ProviderLaunchPolicy.orbHint(config),
             readyToLaunch = effectivePermissions.accessibilityGranted,
             hardwareShortcutActive = effectivePermissions.hardwareShortcutActive,
             mode = uiState.mode,
             onModeChange = { SkydiveApp.instance.orchestrator.setMode(it) },
             onToggleLive = {
                 if (!orbVisible && effectivePermissions.accessibilityGranted) onToggleOverlay()
-                SkydiveApp.instance.liveEngine.toggleLiveSession(launcherContext = ctx)
+                if (config.hasGeminiLiveReady) {
+                    SkydiveApp.instance.liveEngine.toggleLiveSession(launcherContext = ctx)
+                } else {
+                    SkydiveAccessibilityService.instance?.launchProviderSummon(launcherContext = ctx)
+                }
             },
             onToggleOverlay = onToggleOverlay,
             onEnterBankingMode = { SkydiveAccessibilityService.enterBankingMode() },
@@ -185,7 +189,10 @@ private fun HeroControlCard(
     orbVisible: Boolean,
     liveActive: Boolean,
     liveReady: Boolean,
+    geminiLiveReady: Boolean,
     setupHint: String,
+    readinessStatus: String,
+    orbHint: String,
     readyToLaunch: Boolean,
     hardwareShortcutActive: Boolean,
     mode: AgentMode,
@@ -222,16 +229,19 @@ private fun HeroControlCard(
                     Text(
                         text = when {
                             liveActive -> "Skydive Live is on"
-                            orbVisible -> "Skydive Orb is ready"
-                            else -> "Ready"
+                            else -> readinessStatus
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "One Orb tap starts Live in any app",
+                        text = orbHint,
                         style = MaterialTheme.typography.labelSmall,
-                        color = ext.textSecondary
+                        color = ext.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -247,34 +257,32 @@ private fun HeroControlCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .clip(RoundedCornerShape(14.dp))
                 .background(ext.surfaceElevated)
                 .padding(4.dp)
         ) {
-            ModeSegmentButton("Action", "Direct control", SkydiveIcons.TouchApp, mode == AgentMode.ACTION, Modifier.weight(1f)) {
+            ModeSegmentButton("Action", "Direct control", SkydiveIcons.TouchApp, mode == AgentMode.ACTION, Modifier.weight(1f).fillMaxHeight()) {
                 onModeChange(AgentMode.ACTION)
             }
-            ModeSegmentButton("Guidance", "Guided highlight", SkydiveIcons.Visibility, mode == AgentMode.GUIDANCE, Modifier.weight(1f)) {
+            ModeSegmentButton("Guidance", "Guided highlight", SkydiveIcons.Visibility, mode == AgentMode.GUIDANCE, Modifier.weight(1f).fillMaxHeight()) {
                 onModeChange(AgentMode.GUIDANCE)
             }
         }
 
-        if (liveReady && readyToLaunch) {
+        if (geminiLiveReady && readyToLaunch) {
             Spacer(modifier = Modifier.height(14.dp))
-            Button(
+            com.skydive.fold.ui.components.SkydiveFilledButton(
                 onClick = onToggleLive,
-                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (liveActive) SkydiveColors.Rose else SkydiveColors.Sky,
                     contentColor = if (liveActive) Color.White else Color(0xFF04131A)
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(if (liveActive) SkydiveIcons.Stop else SkydiveIcons.Mic, contentDescription = null, modifier = Modifier.size(19.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                com.skydive.fold.ui.components.SkydiveButtonLabel(
                     text = if (liveActive) "Stop Skydive Live" else "Start Skydive Live",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
@@ -284,20 +292,17 @@ private fun HeroControlCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Button(
+        com.skydive.fold.ui.components.SkydiveFilledButton(
             onClick = onToggleOverlay,
-            shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (orbVisible) SkydiveColors.Rose else MaterialTheme.colorScheme.primary,
                 contentColor = if (orbVisible) Color.White else MaterialTheme.colorScheme.onPrimary
             ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Icon(if (orbVisible) SkydiveIcons.Stop else SkydiveIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
+            com.skydive.fold.ui.components.SkydiveButtonLabel(
                 text = when {
                     orbVisible -> "Hide Skydive Orb"
                     readyToLaunch -> "Show Skydive Orb"
@@ -310,25 +315,21 @@ private fun HeroControlCard(
 
         if (readyToLaunch) {
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
+            com.skydive.fold.ui.components.SkydiveOutlinedButton(
                 onClick = onEnterBankingMode,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(SkydiveIcons.Security, contentDescription = null, tint = SkydiveColors.Amber, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                com.skydive.fold.ui.components.SkydiveButtonLabel(
                     text = if (hardwareShortcutActive) "Banking Safe Mode (hardware shortcut ready)" else "Banking Safe Mode (one-tap pause)",
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
-                    maxLines = 1
+                    fontSize = 13.5.sp
                 )
             }
         }
 
-        if (!liveReady) {
+        if (!liveReady && setupHint.isNotBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,

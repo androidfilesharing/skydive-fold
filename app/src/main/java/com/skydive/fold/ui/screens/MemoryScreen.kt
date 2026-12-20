@@ -18,13 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.ui.components.MinimalCard
+import com.skydive.fold.ui.components.SkydiveButtonLabel
+import com.skydive.fold.ui.components.SkydiveFilledButton
+import com.skydive.fold.ui.components.SkydiveTextButton
 import com.skydive.fold.ui.components.TierPill
 import com.skydive.fold.ui.components.formatIdrEstimate
 import com.skydive.fold.ui.theme.LocalSkydiveColors
@@ -80,19 +81,17 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
             title = { Text("Clear session summaries?") },
             text = { Text("All automatic cross-session summaries will be deleted. Preferences, skills, and playbooks stay intact.") },
             confirmButton = {
-                TextButton(
+                SkydiveTextButton(
+                    label = "Delete",
                     onClick = {
                         confirmClearSummaries = false
                         memory.clearSessionSummaries()
-                    }
-                ) {
-                    Text("Delete", color = SkydiveColors.Rose)
-                }
+                    },
+                    color = SkydiveColors.Rose
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearSummaries = false }) {
-                    Text("Cancel")
-                }
+                SkydiveTextButton(label = "Cancel", onClick = { confirmClearSummaries = false })
             }
         )
     }
@@ -103,19 +102,17 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
             title = { Text("Clear task history?") },
             text = { Text("All task history and cost estimates will be permanently deleted. Preferences and playbooks stay intact.") },
             confirmButton = {
-                TextButton(
+                SkydiveTextButton(
+                    label = "Delete",
                     onClick = {
                         confirmClearHistory = false
                         memory.clearHistory()
-                    }
-                ) {
-                    Text("Delete", color = SkydiveColors.Rose)
-                }
+                    },
+                    color = SkydiveColors.Rose
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearHistory = false }) {
-                    Text("Cancel")
-                }
+                SkydiveTextButton(label = "Cancel", onClick = { confirmClearHistory = false })
             }
         )
     }
@@ -218,19 +215,18 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Button(
+                        SkydiveFilledButton(
                             onClick = {
                                 memory.saveUserFact(newFactKey, newFactVal)
                                 newFactKey = ""
                                 newFactVal = ""
                             },
                             enabled = newFactKey.isNotBlank() && newFactVal.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(SkydiveIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save to memory")
+                            SkydiveButtonLabel("Save to memory")
                         }
                     }
                 }
@@ -321,7 +317,7 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Button(
+                        SkydiveFilledButton(
                             onClick = {
                                 if (memory.saveLearnedSkill(newSkillName, newSkillSteps, newSkillPkg, newSkillTriggers)) {
                                     newSkillName = ""
@@ -331,12 +327,11 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 }
                             },
                             enabled = newSkillName.isNotBlank() && newSkillSteps.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(SkydiveIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save permanent skill")
+                            SkydiveButtonLabel("Save permanent skill")
                         }
                     }
                 }
@@ -460,14 +455,15 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                     style = MaterialTheme.typography.titleSmall,
                                     color = SkydiveColors.Sky
                                 )
-                                TextButton(
+                                SkydiveTextButton(
+                                    label = "Clear",
                                     onClick = {
                                         memory.clearWorkingNotes()
                                         workingNotesVersion++
-                                    }
-                                ) {
-                                    Text("Clear", color = SkydiveColors.Rose, fontSize = 12.sp)
-                                }
+                                    },
+                                    fontSize = 12.sp,
+                                    color = SkydiveColors.Rose
+                                )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             activeNotes.forEach { (k, v) ->
@@ -494,9 +490,12 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
-                            TextButton(onClick = { confirmClearSummaries = true }) {
-                                Text("Clear summaries", color = SkydiveColors.Rose, fontSize = 12.sp)
-                            }
+                            SkydiveTextButton(
+                                label = "Clear summaries",
+                                onClick = { confirmClearSummaries = true },
+                                fontSize = 12.sp,
+                                color = SkydiveColors.Rose
+                            )
                         }
                     }
                     items(sessionSummaries, key = { "sum_${it.id}_${it.createdAtMs}" }) { sum ->
@@ -532,9 +531,10 @@ fun MemoryScreen(isExpandedScreen: Boolean) {
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
-                            TextButton(onClick = { confirmClearHistory = true }) {
-                                Text("Clear history")
-                            }
+                            SkydiveTextButton(
+                                label = "Clear history",
+                                onClick = { confirmClearHistory = true }
+                            )
                         }
                     }
                 }

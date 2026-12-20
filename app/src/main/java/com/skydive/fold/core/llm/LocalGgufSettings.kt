@@ -11,6 +11,9 @@ object LocalGgufSettings {
     const val DEFAULT_MAX_TOKENS = 384
     const val DEFAULT_TEMPERATURE = 0.2f
     const val DEFAULT_GPU_LAYERS = 0
+    const val ON_DEVICE_UI_CHAR_BUDGET = 2500
+    const val ON_DEVICE_UI_ELEMENT_BUDGET = 60
+    const val ON_DEVICE_STEP_TIMEOUT_MS = 180_000L
 
     const val MIN_CONTEXT_SIZE = 512
     const val MAX_CONTEXT_SIZE = 8192
@@ -34,6 +37,15 @@ object LocalGgufSettings {
             header[1] == 'G'.code.toByte() &&
             header[2] == 'U'.code.toByte() &&
             header[3] == 'F'.code.toByte()
+    }
+
+    fun recommendedThreads(cores: Int): Int {
+        val safeCores = cores.coerceAtLeast(1)
+        return minOf(6, maxOf(4, safeCores / 2)).coerceAtMost(MAX_THREADS)
+    }
+
+    fun recommendedBatchThreads(cores: Int): Int {
+        return minOf(6, cores.coerceAtLeast(1)).coerceAtMost(MAX_THREADS)
     }
 
     fun sanitize(config: AgentConfig): AgentConfig {

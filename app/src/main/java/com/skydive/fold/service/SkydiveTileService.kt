@@ -59,7 +59,9 @@ class SkydiveTileService : TileService() {
             SkydiveAccessibilityService.instance?.dismissNotificationShade()
             app.voiceController.stopHandsFree()
             SkydiveAccessibilityService.instance?.showOrbOverlay()
-            app.liveEngine.toggleLiveSession(launcherContext = SkydiveAccessibilityService.instance ?: this)
+            SkydiveAccessibilityService.instance?.launchProviderSummon(
+                launcherContext = SkydiveAccessibilityService.instance ?: this
+            )
         }
         refreshTileState()
     }

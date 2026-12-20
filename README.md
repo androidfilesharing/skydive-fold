@@ -21,7 +21,7 @@ A non-root Android OS agent for foldable and standard phones. It combines a loca
    - **OpenAI-compatible**: set base URL, model ID, and API key. Works with OpenAI, OpenRouter, Ollama/vLLM, or a self-hosted relay.
    - **Anthropic**: set the Messages API base URL, model ID, and API key.
    - **Gemini**: optional. Required only if you want Gemini Live voice.
-   - **On-Device GGUF (Offline)**: pick a local `.gguf` file, tap **Load**, and run typed commands with no API key and no internet. Optional `mmproj` files can be stored, but UI-tree mode does not require vision.
+   - **On-Device GGUF (Offline)**: use **GGUF Model Hunter** to rank and download a fitting model, or import a local `.gguf` file, then tap **Load**. After the model is on the device, typed commands run with no API key and no internet. Optional `mmproj` files can be stored, but UI-tree mode does not require vision.
 3. On **Control**, enable Accessibility, Microphone, and Notifications.
 4. Tap the floating Orb or say **Hey Sky**.
 

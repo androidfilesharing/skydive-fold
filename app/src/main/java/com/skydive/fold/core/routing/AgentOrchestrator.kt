@@ -1,6 +1,7 @@
 package com.skydive.fold.core.routing
 
 import android.util.Log
+import com.skydive.fold.core.config.AgentConfig
 import com.skydive.fold.core.config.AgentConfigStore
 import com.skydive.fold.core.config.AgentMode
 import com.skydive.fold.core.llm.LlmClientFactory
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 interface DeviceExecutorBridge {
@@ -50,10 +53,20 @@ interface DeviceExecutorBridge {
  * - Layer 1: Direct single-engine Gemini Flash Lite fallback when user types while Live is off
  * Zero multi-provider cascades, zero DeepBrain, zero Split-Brain delegation, zero 5-cursor bloat.
  */
-class AgentOrchestrator(
-    private val configStore: AgentConfigStore,
-    private val memory: ThreeTierMemoryManager
+class AgentOrchestrator private constructor(
+    private val configStore: AgentConfigStore?,
+    private val memory: ThreeTierMemoryManager,
+    private val fixedConfig: AgentConfig?,
+    private val clientOverride: com.skydive.fold.core.llm.LlmClient?,
+    private val stepTimeoutMs: Long,
+    private val skipNativeRuntime: Boolean
 ) {
+    constructor(
+        configStore: AgentConfigStore,
+        memory: ThreeTierMemoryManager
+    ) : this(configStore, memory, null, null, com.skydive.fold.core.llm.LocalGgufSettings.ON_DEVICE_STEP_TIMEOUT_MS, false)
+
+    private fun currentConfig(): AgentConfig = fixedConfig ?: configStore!!.config.value
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var activeJob: Job? = null
     private var confirmationGate: CompletableDeferred<Boolean>? = null
@@ -63,7 +76,7 @@ class AgentOrchestrator(
     private var bridge: DeviceExecutorBridge? = null
 
     private val _uiState = MutableStateFlow(
-        AgentUiState(mode = configStore.config.value.defaultMode)
+        AgentUiState(mode = (fixedConfig ?: configStore?.config?.value)?.defaultMode ?: AgentMode.ACTION)
     )
     val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
 
@@ -72,7 +85,7 @@ class AgentOrchestrator(
     }
 
     fun setMode(mode: AgentMode) {
-        configStore.update { it.copy(defaultMode = mode) }
+        configStore?.update { it.copy(defaultMode = mode) }
         _uiState.update { it.copy(mode = mode) }
     }
 
@@ -114,6 +127,38 @@ class AgentOrchestrator(
                 handoffReason = null,
                 visualAnnotation = null
             )
+        }
+    }
+
+    fun showSetupMessage(headline: String, detail: String) {
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.ERROR,
+                statusHeadline = headline,
+                detailMessage = detail
+            )
+        }
+    }
+
+    fun showLoadingMessage(headline: String) {
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.THINKING,
+                statusHeadline = headline,
+                detailMessage = ""
+            )
+        }
+    }
+
+    fun clearLoadingMessage() {
+        _uiState.update { s ->
+            if (s.phase == AgentPhase.THINKING && s.statusHeadline.startsWith("Loading")) {
+                s.copy(
+                    phase = AgentPhase.IDLE,
+                    statusHeadline = "",
+                    detailMessage = ""
+                )
+            } else s
         }
     }
 
@@ -237,14 +282,14 @@ class AgentOrchestrator(
 
     private suspend fun runLeanTaskLoop(goal: String, currentBridge: DeviceExecutorBridge) {
         val startedAt = System.currentTimeMillis()
-        val cfg = configStore.config.value
+        val cfg = currentConfig()
         val mode = _uiState.value.mode
         memory.startNewTask(goal)
         _uiState.update {
             it.copy(
                 phase = AgentPhase.THINKING,
                 currentGoal = goal,
-                statusHeadline = "Working...",
+                statusHeadline = "Reading screen…",
                 detailMessage = "",
                 stepNumber = 0,
                 visualAnnotation = null
@@ -256,6 +301,7 @@ class AgentOrchestrator(
             val snap0 = currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
             if (cfg.enableFastPath && mode == AgentMode.ACTION) {
                 val fast = FastPathEngine.tryMatch(goal, snap0.nodes, mode)
+                runCatching { Log.i(TAG, "Fast path ${if (fast != null) "matched" else "missed"} chars=${goal.length} nodes=${snap0.nodes.size}") }
                 if (fast != null) {
                     showGlidingAnnotation(fast.action, snap0)
                     val out = currentBridge.executeAction(fast.action, snap0)
@@ -284,6 +330,8 @@ class AgentOrchestrator(
                     )
                     return
                 }
+            } else {
+                runCatching { Log.i(TAG, "Fast path skipped enabled=${cfg.enableFastPath} mode=${mode.name}") }
             }
 
             // Layer 1: Provider loop for typed commands (cloud or on-device GGUF)
@@ -303,17 +351,42 @@ class AgentOrchestrator(
                 return
             }
 
-            val client = LlmClientFactory.create(cfg)
-            val sysPrompt = SystemPrompts.buildMainSystemPrompt(mode, cfg.speechLanguage)
+            if (!skipNativeRuntime && cfg.provider == LlmProviderKind.ON_DEVICE_GGUF && !LocalGgufRuntime.isLoaded()) {
+                _uiState.update {
+                    it.copy(
+                        phase = AgentPhase.THINKING,
+                        statusHeadline = "Loading GGUF model...",
+                        detailMessage = cfg.localGgufFileName
+                    )
+                }
+                val (loaded, loadMsg) = LocalGgufRuntime.load(cfg)
+                if (!loaded) {
+                    _uiState.update {
+                        it.copy(
+                            phase = AgentPhase.ERROR,
+                            statusHeadline = "Could not load GGUF model",
+                            detailMessage = loadMsg
+                        )
+                    }
+                    return
+                }
+            }
+
+            val client = clientOverride ?: LlmClientFactory.create(cfg)
+            val localGguf = cfg.provider == LlmProviderKind.ON_DEVICE_GGUF
+            val sysPrompt = if (localGguf) {
+                com.skydive.fold.core.llm.LocalGgufPromptFormatter.compactSystemPrompt(mode)
+            } else {
+                SystemPrompts.buildMainSystemPrompt(mode, cfg.speechLanguage)
+            }
             val maxSteps = 16
             var totalCost = 0.0
             var stepsDone = 0
-            val localGguf = cfg.provider == LlmProviderKind.ON_DEVICE_GGUF
             val inferenceTier = if (localGguf) ExecutionTier.LOCAL_GGUF else ExecutionTier.CLOUD_FRONTIER
             val includeScreenshot = !localGguf
 
             for (step in 1..maxSteps) {
-                _uiState.update { it.copy(phase = AgentPhase.THINKING, stepNumber = step, statusHeadline = "Step $step...") }
+                _uiState.update { it.copy(phase = AgentPhase.THINKING, stepNumber = step, statusHeadline = "Reading screen…") }
                 val snap = currentBridge.captureSnapshot(includeScreenshot = includeScreenshot, forceFresh = true, drawMarks = includeScreenshot)
                 if (snap.isFlagSecureDetected) {
                     val resumed = pauseForSecureHandoff("Secure screen detected. Finish this step yourself.")
@@ -321,18 +394,49 @@ class AgentOrchestrator(
                     continue
                 }
 
-                val uiTree = UiTreePruner.formatCompactPrompt(snap)
+                val uiTree = if (localGguf) UiTreePruner.formatOnDevicePrompt(snap) else UiTreePruner.formatCompactPrompt(snap)
                 val userPrompt = buildString {
-                    appendLine(memory.buildMemoryContextPrompt(snap.packageName))
-                    appendLine()
+                    if (localGguf) {
+                        appendLine("Goal: $goal")
+                    } else {
+                        appendLine(memory.buildMemoryContextPrompt(snap.packageName))
+                        appendLine()
+                    }
                     appendLine(uiTree)
                 }
 
-                val resp = client.decideNextAction(
-                    systemPrompt = sysPrompt,
-                    userPrompt = userPrompt,
-                    screenshotBase64Jpeg = if (includeScreenshot) snap.screenshotBase64Jpeg else null
-                )
+                _uiState.update { it.copy(phase = AgentPhase.THINKING, statusHeadline = "Thinking…") }
+                val resp = try {
+                    if (localGguf) {
+                        withTimeout(stepTimeoutMs) {
+                            client.decideNextAction(
+                                systemPrompt = sysPrompt,
+                                userPrompt = userPrompt,
+                                screenshotBase64Jpeg = null
+                            )
+                        }
+                    } else {
+                        client.decideNextAction(
+                            systemPrompt = sysPrompt,
+                            userPrompt = userPrompt,
+                            screenshotBase64Jpeg = if (includeScreenshot) snap.screenshotBase64Jpeg else null
+                        )
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    LocalGgufRuntime.cancelGeneration()
+                    runCatching { Log.w(TAG, "On-device GGUF step timed out after ${stepTimeoutMs}ms") }
+                    if (localGguf && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
+                    _uiState.update {
+                        it.copy(
+                            phase = AgentPhase.ERROR,
+                            statusHeadline = "On-device step timed out",
+                            detailMessage = "The local model timed out after ${stepTimeoutMs / 1000}s."
+                        )
+                    }
+                    return
+                }
                 totalCost += resp.estimatedCostUsd
                 _uiState.update {
                     it.copy(
@@ -344,7 +448,25 @@ class AgentOrchestrator(
                 }
 
                 val action = parseAction(resp.payload, snap)
+                if (action is AgentAction.UnknownAction || resp.payload.action.equals("error", ignoreCase = true)) {
+                    if (localGguf && stepsDone == 0 && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
+                    val reason = resp.payload.answer?.ifBlank { null }
+                        ?: "The model returned an action Sky could not use."
+                    _uiState.update {
+                        it.copy(
+                            phase = AgentPhase.ERROR,
+                            statusHeadline = "Could not read the model action",
+                            detailMessage = reason.take(160)
+                        )
+                    }
+                    return
+                }
                 if (action is AgentAction.Done) {
+                    if (localGguf && stepsDone == 0 && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
                     val ans = action.answer.ifBlank { "Done" }
                     _uiState.update {
                         it.copy(
@@ -417,7 +539,7 @@ class AgentOrchestrator(
                     if (!approved) return
                 }
 
-                _uiState.update { it.copy(phase = AgentPhase.ACTING, statusHeadline = action.label) }
+                _uiState.update { it.copy(phase = AgentPhase.ACTING, statusHeadline = liveActionStatus(action)) }
                 showGlidingAnnotation(action, snap)
                 val out = currentBridge.executeAction(action, snap)
                 stepsDone++
@@ -442,10 +564,24 @@ class AgentOrchestrator(
                     detailMessage = "Continue with the next command when you are ready."
                 )
             }
-        } catch (_: CancellationException) {
-            // Cancelled cleanly
+        } catch (cancelled: CancellationException) {
+            if (_uiState.value.phase == AgentPhase.THINKING || _uiState.value.phase == AgentPhase.ACTING) {
+                _uiState.update {
+                    it.copy(
+                        phase = AgentPhase.ERROR,
+                        statusHeadline = "Command stopped",
+                        detailMessage = "The command was cancelled before it finished."
+                    )
+                }
+            }
+            throw cancelled
         } catch (t: Throwable) {
             Log.e(TAG, "Task loop error: ${t.message}", t)
+            if (currentConfig().provider == LlmProviderKind.ON_DEVICE_GGUF &&
+                recoverSimpleLocalGoal(goal, _uiState.value.mode, currentBridge, startedAt)
+            ) {
+                return
+            }
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.ERROR,
@@ -453,6 +589,67 @@ class AgentOrchestrator(
                     detailMessage = t.message?.take(120).orEmpty()
                 )
             }
+        } finally {
+            val phase = _uiState.value.phase
+            if (phase == AgentPhase.THINKING || phase == AgentPhase.ACTING) {
+                _uiState.update {
+                    it.copy(
+                        phase = AgentPhase.ERROR,
+                        statusHeadline = "Command stopped",
+                        detailMessage = "The command ended before Sky finished."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverSimpleLocalGoal(
+        goal: String,
+        mode: AgentMode,
+        currentBridge: DeviceExecutorBridge,
+        startedAt: Long
+    ): Boolean {
+        if (mode != AgentMode.ACTION) return false
+        val snap = runCatching {
+            currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
+        }.getOrNull() ?: return false
+        val fast = FastPathEngine.tryMatch(goal, snap.nodes, mode) ?: return false
+        runCatching { Log.i(TAG, "Recovered simple on-device command with a local action") }
+        showGlidingAnnotation(fast.action, snap)
+        val out = currentBridge.executeAction(fast.action, snap)
+        val latency = System.currentTimeMillis() - startedAt
+        val doneLabel = out.ifBlank { fast.action.label }
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.DONE,
+                activeTier = ExecutionTier.LOCAL_FAST,
+                statusHeadline = doneLabel,
+                detailMessage = doneLabel,
+                lastAnswer = doneLabel,
+                localActionsSaved = it.localActionsSaved + 1,
+                lastLatencyMs = latency
+            )
+        }
+        memory.recordCompletedTask(
+            TaskRecord(
+                goal = goal,
+                dominantTier = ExecutionTier.LOCAL_FAST,
+                stepsCount = 1,
+                totalLatencyMs = latency,
+                estimatedCostUsd = 0.0,
+                status = doneLabel
+            )
+        )
+        return true
+    }
+
+    private fun liveActionStatus(action: AgentAction): String {
+        return when (action) {
+            is AgentAction.OpenApp -> "Opening ${action.appName.ifBlank { action.packageName }}…"
+            is AgentAction.TypeText -> "Typing ${action.text.take(32)}…"
+            is AgentAction.PressKey -> if (action.keyName.equals("enter", true)) "Submitting search…" else "Pressing ${action.keyName}…"
+            is AgentAction.TapNode -> action.label.ifBlank { "Tapping…" }
+            else -> action.label.ifBlank { "Working…" }
         }
     }
 
@@ -571,5 +768,34 @@ class AgentOrchestrator(
 
     companion object {
         private const val TAG = "SkydiveOrch"
+
+        fun forLocalTest(
+            config: AgentConfig,
+            memory: ThreeTierMemoryManager,
+            client: com.skydive.fold.core.llm.LlmClient,
+            stepTimeoutMs: Long = com.skydive.fold.core.llm.LocalGgufSettings.ON_DEVICE_STEP_TIMEOUT_MS
+        ): AgentOrchestrator {
+            return AgentOrchestrator(
+                configStore = null,
+                memory = memory,
+                fixedConfig = config,
+                clientOverride = client,
+                stepTimeoutMs = stepTimeoutMs,
+                skipNativeRuntime = true
+            )
+        }
+    }
+
+    suspend fun awaitIdleForTest(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val phase = _uiState.value.phase
+            val jobActive = activeJob?.isActive == true
+            if (!jobActive && (phase == AgentPhase.DONE || phase == AgentPhase.ERROR || phase == AgentPhase.IDLE)) {
+                return true
+            }
+            delay(20L)
+        }
+        return false
     }
 }

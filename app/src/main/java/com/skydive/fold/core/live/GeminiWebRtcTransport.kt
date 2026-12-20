@@ -304,11 +304,11 @@ class GeminiWebRtcTransport(
                             startScreenVideoPushLoop()
                         }
                         PeerConnection.PeerConnectionState.FAILED -> {
-                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("Koneksi WebRTC terputus", true)
+                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("WebRTC connection lost", true)
                         }
                         PeerConnection.PeerConnectionState.DISCONNECTED,
                         PeerConnection.PeerConnectionState.CLOSED -> {
-                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("Sesi WebRTC ditutup", false)
+                            if (hasConnectedOnce && !closed) callbacks.onDisconnected("WebRTC session closed", false)
                         }
                         else -> Unit
                     }
@@ -517,7 +517,7 @@ class GeminiWebRtcTransport(
             override fun onStateChange() {
                 Log.i(TAG, "WebRTC DataChannel[${dc.label()}] state=${dc.state()}")
                 if (dc.state() == DataChannel.State.CLOSED && hasConnectedOnce && !closed) {
-                    callbacks.onDisconnected("DataChannel ditutup", false)
+                    callbacks.onDisconnected("Data channel closed", false)
                 }
             }
 

@@ -6,13 +6,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -38,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -45,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.skydive.fold.MediaProjectionPermissionActivity
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.config.ThemePreference
+import com.skydive.fold.core.live.GeminiLiveVoices
 import com.skydive.fold.core.llm.LlmClientFactory
 import com.skydive.fold.core.llm.LlmProviderKind
 import com.skydive.fold.core.shizuku.ShizukuStatus
@@ -52,6 +57,7 @@ import com.skydive.fold.service.SkydiveLiveForegroundService
 import com.skydive.fold.service.WakeWordForegroundService
 import com.skydive.fold.ui.components.MinimalCard
 import com.skydive.fold.ui.components.SectionLabel
+import com.skydive.fold.ui.components.SkydiveOutlinedButton
 import com.skydive.fold.ui.theme.LocalSkydiveColors
 import com.skydive.fold.ui.theme.SkydiveColors
 import com.skydive.fold.ui.theme.SkydiveIcons
@@ -104,19 +110,22 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                     .background(ext.surfaceElevated)
                     .padding(4.dp)
             ) {
-                LlmProviderKind.entries.chunked(2).forEach { rowKinds ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        rowKinds.forEach { kind ->
-                            BoxChip(
-                                label = kind.label,
-                                selected = config.provider == kind,
-                                modifier = Modifier.weight(1f),
-                                onClick = { store.update { it.copy(provider = kind) } }
-                            )
-                        }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    LlmProviderKind.entries.forEach { kind ->
+                        BoxChip(
+                            label = kind.label,
+                            selected = config.provider == kind,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = { store.update { it.copy(provider = kind) } }
+                        )
                     }
                 }
             }
@@ -213,13 +222,13 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             )
 
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
+            SkydiveOutlinedButton(
                 onClick = {
                     val key = draftKey.trim().ifBlank { config.activeApiKey }
                     if (key.isBlank()) {
                         testOk = false
                         testMsg = "API key is empty."
-                        return@OutlinedButton
+                        return@SkydiveOutlinedButton
                     }
                     testOk = null
                     testMsg = "Testing ${config.provider.label}..."
@@ -234,10 +243,9 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                         testMsg = msg
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Test connection")
+                com.skydive.fold.ui.components.SkydiveButtonLabel("Test connection")
             }
 
             testMsg?.let { msg ->
@@ -273,12 +281,12 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                         .background(ext.surfaceElevated)
                         .padding(4.dp)
                 ) {
-                    listOf("Aoede", "Puck", "Kore", "Fenrir").forEach { voice ->
+                    GeminiLiveVoices.choices.forEach { voice ->
                         BoxChip(
-                            label = voice,
-                            selected = config.geminiLiveVoice == voice,
+                            label = voice.label,
+                            selected = config.geminiLiveVoice == voice.id,
                             modifier = Modifier.weight(1f),
-                            onClick = { store.update { it.copy(geminiLiveVoice = voice) } }
+                            onClick = { store.update { it.copy(geminiLiveVoice = voice.id) } }
                         )
                     }
                 }
@@ -311,7 +319,8 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             )
             if (config.enableMediaProjectionVision) {
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                SkydiveOutlinedButton(
+                    label = if (projectionActive) "Stop real-time vision" else "Start real-time vision now",
                     onClick = {
                         if (projectionActive) {
                             SkydiveLiveForegroundService.stopProjectionOnly(ctx)
@@ -325,11 +334,9 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                             )
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    fontSize = 12.5.sp,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (projectionActive) "Stop real-time vision" else "Start real-time vision now", fontSize = 12.5.sp)
-                }
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -414,7 +421,8 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             )
             if (config.enableShizukuBackend) {
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                SkydiveOutlinedButton(
+                    label = "Check / connect Shizuku",
                     onClick = {
                         when (shizukuBridge.refreshStatus()) {
                             ShizukuStatus.PERMISSION_REQUIRED -> shizukuBridge.requestPermission()
@@ -422,11 +430,9 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                             else -> shizukuBridge.refreshAndAutoBind()
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    fontSize = 12.5.sp,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Check / connect Shizuku", fontSize = 12.5.sp)
-                }
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -443,28 +449,27 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             if (config.enableWakeWord) {
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
-                    title = "Request screen capture on wake word",
-                    subtitle = "Uses MediaProjection for faster vision. Turn off for a fully hands-free start.",
-                    checked = config.requireProjectionOnWakeWord,
+                    title = "Auto-share screen on wake word",
+                    subtitle = "Uses the accessibility service so there is no screen-sharing permission prompt.",
+                    checked = config.autoShareScreenOnWakeWord,
                     onCheckedChange = { enabled ->
-                        store.update { it.copy(requireProjectionOnWakeWord = enabled) }
+                        store.update { it.copy(autoShareScreenOnWakeWord = enabled) }
                     }
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
+            SkydiveOutlinedButton(
+                label = "Set as default digital assistant",
                 onClick = {
                     val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching { ctx.startActivity(intent) }.onFailure {
                         ctx.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
+                fontSize = 12.5.sp,
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Set as default digital assistant", fontSize = 12.5.sp)
-            }
+            )
         }
 
         SectionLabel("Appearance")
@@ -533,18 +538,24 @@ private fun BoxChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
             .border(if (selected) 1.dp else 0.dp, if (selected) ext.border else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 6.dp)
+            .heightIn(min = 44.dp)
+            .padding(vertical = 10.dp, horizontal = 12.dp)
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.onSurface else ext.textSecondary,
-            maxLines = 1
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

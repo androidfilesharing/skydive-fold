@@ -4,9 +4,11 @@ import android.content.ComponentCallbacks2
 import android.util.Log
 import com.skydive.fold.core.config.AgentConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -82,10 +84,18 @@ object LocalGgufRuntime {
                 return@withLock true to lifecycle.status.message
             }
 
+            val cores = Runtime.getRuntime().availableProcessors()
+            val threads = if (sanitized.localInferenceCustomized) {
+                sanitized.localThreads
+            } else {
+                LocalGgufSettings.recommendedThreads(cores)
+            }
+            val batchThreads = LocalGgufSettings.recommendedBatchThreads(cores)
             val rc = LlamaNative.nativeLoad(
                 sanitized.localGgufModelPath,
                 sanitized.localContextSize,
-                sanitized.localThreads,
+                threads,
+                batchThreads,
                 sanitized.localGpuLayers
             )
             if (rc != 0) {
@@ -139,12 +149,22 @@ object LocalGgufRuntime {
             val (ok, msg) = load(sanitized)
             if (!ok) throw IllegalStateException(msg)
         }
-        val raw = LlamaNative.nativeGenerate(
-            prompt,
-            sanitized.localMaxTokens,
-            sanitized.localTemperature
-        )
-        raw
+        coroutineContext.ensureActive()
+        LlamaNative.nativeResetCancel()
+        val cancelHandle = coroutineContext.job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                LlamaNative.nativeCancel()
+            }
+        }
+        try {
+            LlamaNative.nativeGenerate(
+                prompt,
+                sanitized.localMaxTokens,
+                sanitized.localTemperature
+            )
+        } finally {
+            cancelHandle.dispose()
+        }
     }
 
     fun applyChatTemplate(systemPrompt: String, userPrompt: String): String {

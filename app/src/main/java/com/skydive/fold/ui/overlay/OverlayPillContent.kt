@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,6 +51,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -75,9 +82,12 @@ import com.skydive.fold.ui.components.SkyMascotOrbAvatar
 import com.skydive.fold.ui.components.SkyMood
 import com.skydive.fold.ui.theme.SkydiveColors
 import com.skydive.fold.ui.theme.SkydiveIcons
+import android.provider.Settings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.PI
@@ -88,7 +98,9 @@ import kotlin.math.sin
  * 1 tap starts/stops Skydive Live directly from ANY screen (or barges in while speaking).
  */
 @Composable
-fun OverlayOrbOnly() {
+fun OverlayOrbOnly(
+    tapPulseFlow: StateFlow<Int> = MutableStateFlow(0)
+) {
     val orchestrator = SkydiveApp.instance.orchestrator
     val voice = SkydiveApp.instance.voiceController
     val liveEngine = SkydiveApp.instance.liveEngine
@@ -136,9 +148,33 @@ fun OverlayOrbOnly() {
         handsFreeOn = handsFreeOn
     )
 
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    }
+    val tapPulse by tapPulseFlow.collectAsState()
+    val tapScale = remember { Animatable(1f) }
+    LaunchedEffect(tapPulse, animationsEnabled) {
+        if (tapPulse == 0 || !animationsEnabled) {
+            tapScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        tapScale.snapTo(1f)
+        tapScale.animateTo(OverlayDrawerMotion.ORB_TAP_SCALE, tween(70, easing = FastOutSlowInEasing))
+        tapScale.animateTo(
+            1f,
+            spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+        )
+    }
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(64.dp)
+        modifier = Modifier
+            .size(64.dp)
+            .graphicsLayer {
+                scaleX = tapScale.value
+                scaleY = tapScale.value
+            }
     ) {
         SkyMascotOrbAvatar(
             mood = currentMood,
@@ -160,7 +196,11 @@ fun OverlayOrbOnly() {
 @Composable
 fun OverlayCaptionAndDrawerHud(
     showQuickDrawerFlow: StateFlow<Boolean>,
+    drawerPhaseFlow: StateFlow<OverlayDrawerPhase>,
+    drawerCloseGenerationFlow: StateFlow<Int>,
+    animationsEnabled: Boolean,
     onDismissQuickDrawer: () -> Unit,
+    onDrawerExitFinished: (Int) -> Unit,
     onHudWindowModeChanged: (touchable: Boolean, focusable: Boolean) -> Unit,
     onHideOrb: () -> Unit,
     onEnterBankingMode: () -> Unit = {}
@@ -170,6 +210,9 @@ fun OverlayCaptionAndDrawerHud(
     val uiState by orchestrator.uiState.collectAsState()
     val liveState by liveEngine.state.collectAsState()
     val showQuickInput by showQuickDrawerFlow.collectAsState()
+    val drawerPhase by drawerPhaseFlow.collectAsState()
+    val drawerCloseGeneration by drawerCloseGenerationFlow.collectAsState()
+    val keepDrawerComposed = drawerPhase != OverlayDrawerPhase.HIDDEN
 
     var textCommand by remember { mutableStateOf("") }
 
@@ -182,7 +225,7 @@ fun OverlayCaptionAndDrawerHud(
         uiState.phase == AgentPhase.SECURE_HANDOFF
 
     LaunchedEffect(needsInteraction) {
-        if (needsInteraction && showQuickInput) onDismissQuickDrawer()
+        if (needsInteraction && keepDrawerComposed) onDismissQuickDrawer()
     }
 
     // Auto-clear Classic replies
@@ -234,10 +277,10 @@ fun OverlayCaptionAndDrawerHud(
     }
 
     // Compact Live control pill is touchable so the red Stop button works in 1 tap!
-    LaunchedEffect(showQuickInput, needsInteraction, isLiveError, isLiveActive) {
+    LaunchedEffect(showQuickInput, keepDrawerComposed, needsInteraction, isLiveError, isLiveActive) {
         onHudWindowModeChanged(
-            showQuickInput || needsInteraction || isLiveError || isLiveActive,
-            showQuickInput
+            keepDrawerComposed || needsInteraction || isLiveError || isLiveActive,
+            showQuickInput || keepDrawerComposed
         )
     }
 
@@ -268,8 +311,8 @@ fun OverlayCaptionAndDrawerHud(
         }.trim()
     }
 
-    val showCompactJoyrideCapsule = isLiveActive && !showQuickInput && activeCaptionText.isBlank() && !needsInteraction
-    val showExpandedCaption = !showQuickInput && (activeCaptionText.isNotBlank() || needsInteraction)
+    val showCompactJoyrideCapsule = isLiveActive && !keepDrawerComposed && activeCaptionText.isBlank() && !needsInteraction
+    val showExpandedCaption = !keepDrawerComposed && (activeCaptionText.isNotBlank() || needsInteraction)
     val pillMood = SkyMood.resolve(uiState.phase, liveState.status, isLiveActive)
 
     Column(
@@ -455,16 +498,64 @@ fun OverlayCaptionAndDrawerHud(
             }
         }
 
-        // 2. LONG-PRESS QUICK DRAWER
-        AnimatedVisibility(
-            visible = showQuickInput,
-            enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it / 6 },
-            exit = fadeOut(tween(150))
-        ) {
+        // 2. COMMAND DRAWER — layout size stays stable; only GPU properties animate.
+        if (keepDrawerComposed) {
+            val density = LocalDensity.current
+            val drawerAlpha = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+            val drawerScale = remember { Animatable(if (animationsEnabled) OverlayDrawerMotion.OPEN_START_SCALE else 1f) }
+            val drawerTranslation = remember {
+                Animatable(if (animationsEnabled) OverlayDrawerMotion.OPEN_START_TRANSLATION_DP else 0f)
+            }
+            LaunchedEffect(drawerPhase, drawerCloseGeneration, animationsEnabled) {
+                if (!animationsEnabled) {
+                    val open = drawerPhase == OverlayDrawerPhase.OPEN
+                    drawerAlpha.snapTo(if (open) 1f else 0f)
+                    drawerScale.snapTo(1f)
+                    drawerTranslation.snapTo(0f)
+                    if (drawerPhase == OverlayDrawerPhase.CLOSING) {
+                        onDrawerExitFinished(drawerCloseGeneration)
+                    }
+                    return@LaunchedEffect
+                }
+                when (drawerPhase) {
+                    OverlayDrawerPhase.OPEN -> {
+                        launch {
+                            drawerAlpha.animateTo(1f, tween(OverlayDrawerMotion.OPEN_MS, easing = FastOutSlowInEasing))
+                        }
+                        launch {
+                            drawerScale.animateTo(
+                                1f,
+                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+                            )
+                        }
+                        launch {
+                            drawerTranslation.animateTo(
+                                0f,
+                                tween(OverlayDrawerMotion.OPEN_MS, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    }
+                    OverlayDrawerPhase.CLOSING -> {
+                        val closeSpec = tween<Float>(OverlayDrawerMotion.CLOSE_MS, easing = FastOutSlowInEasing)
+                        launch { drawerAlpha.animateTo(0f, closeSpec) }
+                        launch { drawerScale.animateTo(OverlayDrawerMotion.CLOSE_END_SCALE, closeSpec) }
+                        drawerTranslation.animateTo(OverlayDrawerMotion.CLOSE_END_TRANSLATION_DP, closeSpec)
+                        onDrawerExitFinished(drawerCloseGeneration)
+                    }
+                    OverlayDrawerPhase.HIDDEN -> Unit
+                }
+            }
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .widthIn(min = 264.dp, max = 320.dp)
+                    .graphicsLayer {
+                        alpha = drawerAlpha.value
+                        scaleX = drawerScale.value
+                        scaleY = drawerScale.value
+                        translationY = with(density) { drawerTranslation.value.dp.toPx() }
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    }
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color(0xF211131A))
                     .border(1.dp, Color(0x3893C5FD), RoundedCornerShape(24.dp))
@@ -483,8 +574,9 @@ fun OverlayCaptionAndDrawerHud(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MiniChip(
-                            label = "m-Banking",
+                            label = OverlayCommandCopy.BANKING_CHIP,
                             tint = SkydiveColors.Amber,
+                            contentDescription = OverlayCommandCopy.BANKING_CHIP_DESCRIPTION,
                             onClick = {
                                 onDismissQuickDrawer()
                                 onEnterBankingMode()
@@ -619,6 +711,7 @@ private fun MiniChip(
     label: String,
     tint: Color,
     modifier: Modifier = Modifier,
+    contentDescription: String = label,
     onClick: () -> Unit
 ) {
     Box(
@@ -627,6 +720,7 @@ private fun MiniChip(
             .clip(RoundedCornerShape(10.dp))
             .background(tint.copy(alpha = 0.16f))
             .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .semantics { this.contentDescription = contentDescription }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {

@@ -17,7 +17,7 @@ enum class LlmProviderKind(val label: String, val defaultBaseUrl: String, val de
         defaultModel = "claude-sonnet-4-5"
     ),
     ON_DEVICE_GGUF(
-        label = "On-Device GGUF (Offline)",
+        label = "On-Device GGUF",
         defaultBaseUrl = "",
         defaultModel = "local-gguf"
     )

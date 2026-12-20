@@ -5,14 +5,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,12 +24,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.llm.LocalGgufModelStore
 import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.LocalGgufSettings
+import com.skydive.fold.ui.components.SkydiveButtonLabel
+import com.skydive.fold.ui.components.SkydiveEqualButtonRow
+import com.skydive.fold.ui.components.SkydiveOutlinedButton
 import com.skydive.fold.ui.theme.LocalSkydiveColors
 import com.skydive.fold.ui.theme.SkydiveColors
 import kotlinx.coroutines.Dispatchers
@@ -112,19 +114,24 @@ fun SettingsGgufSection() {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "Runs a local .gguf model with llama.cpp. No API key and no internet connection are required. Typed commands use the UI tree.",
+            text = "Runs a local .gguf model with llama.cpp. After a model is on the device, typed commands work with no API key and no internet. Typed commands use the UI tree.",
             fontSize = 12.sp,
             color = ext.textSecondary
         )
 
-        OutlinedButton(
+        SettingsGgufHunterSection(
+            onStatus = { ok, msg ->
+                importOk = ok
+                importMsg = msg
+            }
+        )
+
+        SkydiveOutlinedButton(
+            label = if (config.localGgufFileName.isBlank()) "Import local .gguf" else "Replace local .gguf",
             onClick = { modelPicker.launch(arrayOf("*/*")) },
             enabled = !busy,
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (config.localGgufFileName.isBlank()) "Choose GGUF model" else "Replace GGUF model")
-        }
+        )
 
         Text(
             text = if (config.localGgufFileName.isBlank()) {
@@ -133,7 +140,9 @@ fun SettingsGgufSection() {
                 "${config.localGgufFileName} · ${LocalGgufSettings.formatSize(config.localGgufSizeBytes)}"
             },
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = "Status: ${runtime.state.name.lowercase().replaceFirstChar { it.titlecase() }}" +
@@ -142,8 +151,8 @@ fun SettingsGgufSection() {
             color = if (runtime.isLoaded) SkydiveColors.Emerald else ext.textSecondary
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+        SkydiveEqualButtonRow {
+            SkydiveOutlinedButton(
                 onClick = {
                     busy = true
                     scope.launch {
@@ -154,32 +163,30 @@ fun SettingsGgufSection() {
                     }
                 },
                 enabled = !busy && config.localGgufModelPath.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text("Load") }
-            OutlinedButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) { SkydiveButtonLabel("Load") }
+            SkydiveOutlinedButton(
                 onClick = {
                     LocalGgufRuntime.unload("Unloaded")
                     importOk = true
                     importMsg = "Model unloaded"
                 },
                 enabled = !busy,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text("Unload") }
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) { SkydiveButtonLabel("Unload") }
         }
 
-        OutlinedButton(
+        SkydiveOutlinedButton(
+            label = if (config.localMmprojFileName.isBlank()) "Optional mmproj file"
+            else "Projector: ${config.localMmprojFileName}",
             onClick = { mmprojPicker.launch(arrayOf("*/*")) },
             enabled = !busy,
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (config.localMmprojFileName.isBlank()) "Optional mmproj file"
-                else "Projector: ${config.localMmprojFileName}"
-            )
-        }
+        )
         Text(
             text = "Vision projectors are optional. This provider works from the UI tree without a screenshot.",
             fontSize = 12.sp,
@@ -191,7 +198,7 @@ fun SettingsGgufSection() {
             value = config.localContextSize.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localContextSize = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localContextSize = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -200,7 +207,7 @@ fun SettingsGgufSection() {
             value = config.localThreads.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localThreads = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localThreads = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -209,7 +216,7 @@ fun SettingsGgufSection() {
             value = config.localMaxTokens.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localMaxTokens = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localMaxTokens = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -219,7 +226,7 @@ fun SettingsGgufSection() {
             keyboardType = KeyboardType.Decimal,
             onCommit = { raw ->
                 raw.toFloatOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localTemperature = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localTemperature = v, localInferenceCustomized = true)) }
                 }
             }
         )
@@ -228,7 +235,7 @@ fun SettingsGgufSection() {
             value = config.localGpuLayers.toString(),
             onCommit = { raw ->
                 raw.toIntOrNull()?.let { v ->
-                    store.update { LocalGgufSettings.sanitize(it.copy(localGpuLayers = v)) }
+                    store.update { LocalGgufSettings.sanitize(it.copy(localGpuLayers = v, localInferenceCustomized = true)) }
                 }
             }
         )
