@@ -47,14 +47,14 @@ fun triggerSkydiveSummon(initialCommand: String? = null, handsFreeWakeWord: Bool
     }
 
     app.voiceController.stopHandsFree()
-    val cfg = app.configStore.config.value
-    val skipProjection = handsFreeWakeWord && !cfg.requireProjectionOnWakeWord
+    val skipProjection = handsFreeWakeWord
     val service = SkydiveAccessibilityService.instance
     if (service != null) {
         service.launchProviderSummon(
             launcherContext = service,
             initialPrompt = cleanCmd.ifBlank { null },
-            skipProjectionPrompt = skipProjection
+            skipProjectionPrompt = skipProjection,
+            handsFreeWakeWord = handsFreeWakeWord
         )
     } else if (cleanCmd.isNotBlank()) {
         app.orchestrator.submitCommand(cleanCmd)

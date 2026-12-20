@@ -41,6 +41,7 @@ class LocalGgufClient(
         }
         onStreamDelta?.invoke(raw)
         val payload = LocalGgufPromptFormatter.parseActionJson(raw)
+        runCatching { Log.i(TAG, "On-device GGUF output chars=${raw.length} action=${payload.action}") }
         LlmResponse(
             payload = payload,
             estimatedCostUsd = 0.0,

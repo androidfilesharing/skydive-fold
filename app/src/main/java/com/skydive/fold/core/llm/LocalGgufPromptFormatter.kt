@@ -75,7 +75,11 @@ Use index from the UI tree for tap. After the goal is finished, return done.
         val normalized = normalizeModelText(raw)
         val candidate = extractBalancedJson(normalized)
         if (candidate == null) {
-            return LlmJsonParser.parseActionPayload(normalized.ifBlank { raw })
+            return LlmActionPayload(
+                thought = "On-device model returned no action JSON",
+                action = "error",
+                answer = "On-device model returned no action JSON."
+            )
         }
         val obj = runCatching { LlmJsonParser.json.parseToJsonElement(candidate).jsonObject }.getOrNull()
             ?: return LlmJsonParser.parseActionPayload(candidate)
@@ -114,20 +118,26 @@ Use index from the UI tree for tap. After the goal is finished, return done.
     }
 
     private fun payloadFromObject(obj: JsonObject): LlmActionPayload {
-        var action = obj.string("action").orEmpty().ifBlank { "done" }.lowercase()
+        var action = obj.string("action").orEmpty().lowercase()
         var key = obj.string("key")
+        if (action.isBlank()) {
+            action = "error"
+        }
         when (action) {
             "press_enter", "enter", "submit" -> {
                 action = "press_key"
                 key = "enter"
             }
-            "back" -> {
+            "back", "go_back", "press_back" -> {
                 action = "key"
                 key = "back"
             }
-            "home" -> {
+            "home", "go_home", "press_home", "navigate_home" -> {
                 action = "key"
                 key = "home"
+            }
+            "open", "launch", "start", "open_application", "launch_app", "start_app" -> {
+                action = "open_app"
             }
             "scroll" -> action = "swipe"
         }

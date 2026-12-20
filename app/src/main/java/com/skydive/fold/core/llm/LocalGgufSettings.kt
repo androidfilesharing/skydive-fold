@@ -13,7 +13,7 @@ object LocalGgufSettings {
     const val DEFAULT_GPU_LAYERS = 0
     const val ON_DEVICE_UI_CHAR_BUDGET = 2500
     const val ON_DEVICE_UI_ELEMENT_BUDGET = 60
-    const val ON_DEVICE_STEP_TIMEOUT_MS = 45_000L
+    const val ON_DEVICE_STEP_TIMEOUT_MS = 180_000L
 
     const val MIN_CONTEXT_SIZE = 512
     const val MAX_CONTEXT_SIZE = 8192

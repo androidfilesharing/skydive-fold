@@ -251,6 +251,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeLoad(
         LOGE("Failed to create llama context");
         return 3;
     }
+    llama_set_abort_callback(ctx, abort_cb, nullptr);
 
     g_model = model;
     g_context = ctx;
@@ -375,6 +376,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
         const int32_t rc = llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch);
         if (rc != 0) {
             if (g_cancel.load() || rc == 2) {
+                LOGE("Prompt decode aborted rc=%d cancel=%d", rc, g_cancel.load() ? 1 : 0);
                 return env->NewStringUTF("");
             }
             LOGE("Prompt decode failed rc=%d", rc);
@@ -408,6 +410,9 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
         }
         const int32_t rc = llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch);
         if (rc != 0) {
+            if (g_cancel.load() || rc == 2) {
+                LOGE("Token decode aborted rc=%d cancel=%d", rc, g_cancel.load() ? 1 : 0);
+            }
             break;
         }
         n_past += 1;

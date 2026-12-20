@@ -30,7 +30,7 @@ class LocalGgufProviderTest {
         assertTrue(ready.hasInferenceReady)
         assertTrue(ready.hasLocalGgufReady)
         assertTrue(LocalGgufSettings.validate(ready).isEmpty())
-        assertEquals("On-Device GGUF (Offline)", LlmProviderKind.ON_DEVICE_GGUF.label)
+        assertEquals("On-Device GGUF", LlmProviderKind.ON_DEVICE_GGUF.label)
 
         val invalid = ready.copy(
             localContextSize = 128,

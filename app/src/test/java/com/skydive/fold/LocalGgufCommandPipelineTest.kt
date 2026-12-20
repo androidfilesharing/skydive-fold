@@ -119,6 +119,17 @@ class LocalGgufCommandPipelineTest {
         assertEquals("type", prose.action)
         assertEquals("Kentucky ballistics", prose.text)
         assertEquals(true, prose.submit)
+
+        val missingAction = LocalGgufPromptFormatter.parseActionJson("""{"message":"Opening Settings"}""")
+        assertEquals("error", missingAction.action)
+
+        val openAlias = LocalGgufPromptFormatter.parseActionJson("""{"action":"open","app":"Settings"}""")
+        assertEquals("open_app", openAlias.action)
+        assertEquals("Settings", openAlias.app_name)
+
+        val homeAlias = LocalGgufPromptFormatter.parseActionJson("""{"action":"go_home"}""")
+        assertEquals("key", homeAlias.action)
+        assertEquals("home", homeAlias.key)
     }
 
     @Test
@@ -150,6 +161,33 @@ class LocalGgufCommandPipelineTest {
         )
         assertTrue(orchestrator.uiState.value.lastAnswer.contains("Kentucky ballistics"))
         assertFalse(orchestrator.uiState.value.statusHeadline.contains("Working", ignoreCase = true))
+    }
+
+    @Test
+    fun unusableLocalOutputStillExecutesSimpleHomeAndOpenCommands() = runBlocking {
+        val homeBridge = ScriptedBridge()
+        val homeOrchestrator = AgentOrchestrator.forLocalTest(
+            config = ggufConfig(),
+            memory = ThreeTierMemoryManager(),
+            client = ScriptedClient(listOf("""{"message":"Sure, going home."}"""))
+        )
+        homeOrchestrator.attachBridge(homeBridge)
+        homeOrchestrator.submitCommand("go home")
+        assertTrue(homeOrchestrator.awaitIdleForTest(4_000L))
+        assertEquals(listOf("Home"), homeBridge.executed)
+        assertEquals(AgentPhase.DONE, homeOrchestrator.uiState.value.phase)
+
+        val openBridge = ScriptedBridge()
+        val openOrchestrator = AgentOrchestrator.forLocalTest(
+            config = ggufConfig(),
+            memory = ThreeTierMemoryManager(),
+            client = ScriptedClient(listOf("I will open Settings now."))
+        )
+        openOrchestrator.attachBridge(openBridge)
+        openOrchestrator.submitCommand("open Settings")
+        assertTrue(openOrchestrator.awaitIdleForTest(4_000L))
+        assertTrue(openBridge.executed.any { it.contains("Settings", ignoreCase = true) })
+        assertEquals(AgentPhase.DONE, openOrchestrator.uiState.value.phase)
     }
 
     @Test
@@ -268,6 +306,7 @@ class LocalGgufCommandPipelineTest {
                 }
                 is AgentAction.TypeText -> executed += "type:${action.text}"
                 is AgentAction.PressKey -> executed += "press_key:${action.keyName.lowercase()}"
+                is AgentAction.SystemKey -> executed += action.label
                 is AgentAction.Done -> executed += "done"
                 else -> executed += action.label
             }

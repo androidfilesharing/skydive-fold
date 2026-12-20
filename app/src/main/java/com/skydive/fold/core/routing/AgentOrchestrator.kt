@@ -301,6 +301,7 @@ class AgentOrchestrator private constructor(
             val snap0 = currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
             if (cfg.enableFastPath && mode == AgentMode.ACTION) {
                 val fast = FastPathEngine.tryMatch(goal, snap0.nodes, mode)
+                runCatching { Log.i(TAG, "Fast path ${if (fast != null) "matched" else "missed"} chars=${goal.length} nodes=${snap0.nodes.size}") }
                 if (fast != null) {
                     showGlidingAnnotation(fast.action, snap0)
                     val out = currentBridge.executeAction(fast.action, snap0)
@@ -329,6 +330,8 @@ class AgentOrchestrator private constructor(
                     )
                     return
                 }
+            } else {
+                runCatching { Log.i(TAG, "Fast path skipped enabled=${cfg.enableFastPath} mode=${mode.name}") }
             }
 
             // Layer 1: Provider loop for typed commands (cloud or on-device GGUF)
@@ -421,6 +424,10 @@ class AgentOrchestrator private constructor(
                     }
                 } catch (_: TimeoutCancellationException) {
                     LocalGgufRuntime.cancelGeneration()
+                    runCatching { Log.w(TAG, "On-device GGUF step timed out after ${stepTimeoutMs}ms") }
+                    if (localGguf && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
                     _uiState.update {
                         it.copy(
                             phase = AgentPhase.ERROR,
@@ -442,6 +449,9 @@ class AgentOrchestrator private constructor(
 
                 val action = parseAction(resp.payload, snap)
                 if (action is AgentAction.UnknownAction || resp.payload.action.equals("error", ignoreCase = true)) {
+                    if (localGguf && stepsDone == 0 && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
                     val reason = resp.payload.answer?.ifBlank { null }
                         ?: "The model returned an action Sky could not use."
                     _uiState.update {
@@ -454,6 +464,9 @@ class AgentOrchestrator private constructor(
                     return
                 }
                 if (action is AgentAction.Done) {
+                    if (localGguf && stepsDone == 0 && recoverSimpleLocalGoal(goal, mode, currentBridge, startedAt)) {
+                        return
+                    }
                     val ans = action.answer.ifBlank { "Done" }
                     _uiState.update {
                         it.copy(
@@ -564,6 +577,11 @@ class AgentOrchestrator private constructor(
             throw cancelled
         } catch (t: Throwable) {
             Log.e(TAG, "Task loop error: ${t.message}", t)
+            if (currentConfig().provider == LlmProviderKind.ON_DEVICE_GGUF &&
+                recoverSimpleLocalGoal(goal, _uiState.value.mode, currentBridge, startedAt)
+            ) {
+                return
+            }
             _uiState.update {
                 it.copy(
                     phase = AgentPhase.ERROR,
@@ -583,6 +601,46 @@ class AgentOrchestrator private constructor(
                 }
             }
         }
+    }
+
+    private suspend fun recoverSimpleLocalGoal(
+        goal: String,
+        mode: AgentMode,
+        currentBridge: DeviceExecutorBridge,
+        startedAt: Long
+    ): Boolean {
+        if (mode != AgentMode.ACTION) return false
+        val snap = runCatching {
+            currentBridge.captureSnapshot(includeScreenshot = false, forceFresh = true)
+        }.getOrNull() ?: return false
+        val fast = FastPathEngine.tryMatch(goal, snap.nodes, mode) ?: return false
+        runCatching { Log.i(TAG, "Recovered simple on-device command with a local action") }
+        showGlidingAnnotation(fast.action, snap)
+        val out = currentBridge.executeAction(fast.action, snap)
+        val latency = System.currentTimeMillis() - startedAt
+        val doneLabel = out.ifBlank { fast.action.label }
+        _uiState.update {
+            it.copy(
+                phase = AgentPhase.DONE,
+                activeTier = ExecutionTier.LOCAL_FAST,
+                statusHeadline = doneLabel,
+                detailMessage = doneLabel,
+                lastAnswer = doneLabel,
+                localActionsSaved = it.localActionsSaved + 1,
+                lastLatencyMs = latency
+            )
+        }
+        memory.recordCompletedTask(
+            TaskRecord(
+                goal = goal,
+                dominantTier = ExecutionTier.LOCAL_FAST,
+                stepsCount = 1,
+                totalLatencyMs = latency,
+                estimatedCostUsd = 0.0,
+                status = doneLabel
+            )
+        )
+        return true
     }
 
     private fun liveActionStatus(action: AgentAction): String {

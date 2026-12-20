@@ -99,7 +99,7 @@ class GeminiClient(
                 lastError = IOException("Timeout ($candidateModel)")
             }
         }
-        throw (lastError ?: IOException("Semua model Gemini sedang penuh atau timeout."))
+        throw (lastError ?: IOException("All Gemini models are busy or timed out."))
     }
 
     private class RetryableGeminiException(val reason: String, message: String) : IOException(message)
@@ -297,7 +297,7 @@ class GeminiClient(
             val ms = System.currentTimeMillis() - started
             val cacheKey = "${modelId.trim().removePrefix("models/").lowercase()}|deep=$deepThinking"
             val active = getStickyHealthyModel(cacheKey) ?: modelId
-            true to "Terhubung ($active · ${ms} ms)"
+            true to "Connected ($active · ${ms} ms)"
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Throwable) {

@@ -59,6 +59,7 @@ import com.skydive.fold.core.fold.OrbPositionPlanner
 import com.skydive.fold.core.fold.PixelRect
 import com.skydive.fold.core.live.LiveConnectionStatus
 import com.skydive.fold.core.live.LiveSessionState
+import com.skydive.fold.core.live.WakeWordScreenSharePolicy
 import com.skydive.fold.core.llm.LocalGgufRuntime
 import com.skydive.fold.core.llm.SkydiveHttpClient
 import com.skydive.fold.core.perception.NodeRect
@@ -1009,7 +1010,8 @@ class SkydiveAccessibilityService :
     fun launchProviderSummon(
         launcherContext: Context? = this,
         initialPrompt: String? = null,
-        skipProjectionPrompt: Boolean = false
+        skipProjectionPrompt: Boolean = false,
+        handsFreeWakeWord: Boolean = false
     ) {
         val app = SkydiveApp.instance
         val cfg = app.configStore.config.value
@@ -1018,7 +1020,8 @@ class SkydiveAccessibilityService :
                 app.liveEngine.toggleLiveSession(
                     launcherContext = launcherContext,
                     initialPrompt = initialPrompt,
-                    skipProjectionPrompt = skipProjectionPrompt
+                    skipProjectionPrompt = skipProjectionPrompt || handsFreeWakeWord,
+                    handsFreeWakeWord = handsFreeWakeWord
                 )
             }
             SummonRoute.COMMAND_INPUT -> {
@@ -1363,7 +1366,7 @@ class SkydiveAccessibilityService :
         val needsSlowFallback = !(cfg.enableMediaProjectionVision && !isBankingPkg && projection.isReadyForCapture()) &&
             !(shizuku.isReady && !isBankingPkg)
         if (needsSlowFallback && !forceFresh && drawMarks && !highRes &&
-            (System.currentTimeMillis() - lastScreenshotTimestampMs) < 1050L
+            (System.currentTimeMillis() - lastScreenshotTimestampMs) < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS
         ) {
             cachedScreenshotTriple?.let { return@withLock it }
         }
@@ -1478,8 +1481,8 @@ class SkydiveAccessibilityService :
                     primaryWindowBounds.height() >= screenHeightPx * 0.65f))
 
         val elapsedSinceLast = System.currentTimeMillis() - lastScreenshotTimestampMs
-        if (elapsedSinceLast < 1050L) {
-            delay(1050L - elapsedSinceLast)
+        if (elapsedSinceLast < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS) {
+            delay(WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS - elapsedSinceLast)
         }
 
         if (canUseWindowOnly) {
@@ -1544,8 +1547,8 @@ class SkydiveAccessibilityService :
         // Path 2B: Pure Android AccessibilityService.takeScreenshot(DEFAULT_DISPLAY) seamless fallback!
         if (softBitmap == null && !failedSecure) {
             val elapsed = System.currentTimeMillis() - lastScreenshotTimestampMs
-            if (elapsed < 1050L) {
-                delay(1050L - elapsed)
+            if (elapsed < WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS) {
+                delay(WakeWordScreenSharePolicy.ACCESSIBILITY_FRAME_INTERVAL_MS - elapsed)
             }
             val rawDeferred = CompletableDeferred<Pair<Bitmap?, Boolean>>()
             lastScreenshotTimestampMs = System.currentTimeMillis()
@@ -2369,7 +2372,7 @@ class SkydiveAccessibilityService :
                     if (matched) "Element '$expected' appeared on screen" else "Timed out waiting for '$expected'"
                 } else {
                     delay(action.durationMs.coerceIn(200L, 5000L))
-                    "Menunggu selesai"
+                    "Wait finished"
                 }
             }
 
@@ -2701,7 +2704,7 @@ class SkydiveAccessibilityService :
             if (tryClickCloseButton(expandedRect)) {
                 delay(280L)
                 val stillOpen = withContext(Dispatchers.Main) { findPipRect() != null }
-                if (!stillOpen) return "Video PiP ditutup"
+                if (!stillOpen) return "Picture-in-picture video closed"
             }
             // Fallback 1: Smooth slow drag to One UI bottom-center [ X ] dismiss target
             val targetX = geom.widthPx * 0.50f
@@ -2709,19 +2712,19 @@ class SkydiveAccessibilityService :
             performDrag(pipRect.exactCenterX(), pipRect.exactCenterY(), targetX, targetY, durationMs = 740L)
             delay(300L)
             val stillOpenAfterDrag = withContext(Dispatchers.Main) { findPipRect() != null }
-            if (!stillOpenAfterDrag) return "Video PiP ditutup"
+            if (!stillOpenAfterDrag) return "Picture-in-picture video closed"
 
             // Fallback 2: Wake PiP controls & tap YouTube PiP's standard top-right X corner
-            val latestRect = withContext(Dispatchers.Main) { findPipRect() } ?: return "Video PiP ditutup"
+            val latestRect = withContext(Dispatchers.Main) { findPipRect() } ?: return "Picture-in-picture video closed"
             performTap(latestRect.exactCenterX(), latestRect.exactCenterY())
             delay(260L)
             val insetPx = (26f * resources.displayMetrics.density).coerceAtMost(latestRect.width() * 0.25f)
             performTap(latestRect.right - insetPx, latestRect.top + insetPx)
             delay(260L)
             return if (withContext(Dispatchers.Main) { findPipRect() == null }) {
-                "Video PiP ditutup"
+                "Picture-in-picture video closed"
             } else {
-                "Video dijeda (gagal menutup jendela PiP secara otomatis)"
+                "Video paused because the picture-in-picture window could not be closed automatically"
             }
         }
 
@@ -2730,7 +2733,7 @@ class SkydiveAccessibilityService :
             findTargetAppRootWindow()?.packageName?.toString().orEmpty()
         }
         if (tryClickCloseButton(null)) {
-            return "Pemutar video ditutup"
+            return "Video player closed"
         }
         if (fgPkg.contains("youtube", ignoreCase = true)) {
             // Collapse YouTube watch player into mini-player, then click mini-player Close (X)
@@ -2743,11 +2746,11 @@ class SkydiveAccessibilityService :
             )
             delay(360L)
             if (tryClickCloseButton(null)) {
-                return "Video YouTube ditutup"
+                return "YouTube video closed"
             }
-            return "Video YouTube dijeda dan diperkecil"
+            return "YouTube video paused and minimized"
         }
-        return "Video / media dijeda"
+        return "Video or media paused"
     }
 
     private suspend fun performTap(x: Float, y: Float): Boolean {
@@ -3317,12 +3320,12 @@ class SkydiveAccessibilityService :
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 startActivity(intent)
-                "Intent dijalankan"
+                "Intent launched"
             } catch (err: Throwable) {
                 val shizuku = SkydiveApp.instance.shizukuBridge
                 val dataStr = intent.dataString
                 if (shizuku.isReady && !dataStr.isNullOrBlank() && shizuku.launchUriViaAm(dataStr, intent.`package`)) {
-                    "Intent dijalankan"
+                    "Intent launched"
                 } else {
                     throw err
                 }

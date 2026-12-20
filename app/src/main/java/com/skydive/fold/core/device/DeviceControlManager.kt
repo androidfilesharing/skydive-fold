@@ -248,14 +248,14 @@ class DeviceControlManager(
             DeviceControlKind.GET_NETWORK_STATUS -> getNetworkStatus()
             DeviceControlKind.HIDE_ORB -> {
                 hideOrb()
-                "Orb Skydive disembunyikan"
+                "Skydive Orb hidden"
             }
             DeviceControlKind.MOVE_ORB -> moveOrb(action.valueStr.orEmpty())
             DeviceControlKind.BANKING_MODE -> {
                 enterBankingMode()
                 "Banking Safe Mode is on — Accessibility and the Orb are paused"
             }
-            DeviceControlKind.QUICK_CALCULATE -> action.valueStr.orEmpty().ifBlank { "Perhitungan selesai" }
+            DeviceControlKind.QUICK_CALCULATE -> action.valueStr.orEmpty().ifBlank { "Calculation finished" }
 
             DeviceControlKind.WIFI_ON -> toggleWithShizukuOrPanel(
                 shizukuOp = { shizukuBridge?.setWifiEnabled(true) == true },
@@ -345,10 +345,10 @@ class DeviceControlManager(
 
     private fun resolveStream(streamName: String?): Pair<Int, String> {
         return when (streamName?.lowercase(Locale.ROOT)?.trim()) {
-            "ring", "dering", "nada", "panggilan masuk" -> AudioManager.STREAM_RING to "dering"
+            "ring", "dering", "nada", "panggilan masuk" -> AudioManager.STREAM_RING to "ring"
             "alarm" -> AudioManager.STREAM_ALARM to "alarm"
-            "call", "telepon", "voice" -> AudioManager.STREAM_VOICE_CALL to "telepon"
-            "notification", "notif", "notifikasi" -> AudioManager.STREAM_NOTIFICATION to "notifikasi"
+            "call", "telepon", "voice" -> AudioManager.STREAM_VOICE_CALL to "call"
+            "notification", "notif", "notifikasi" -> AudioManager.STREAM_NOTIFICATION to "notification"
             else -> AudioManager.STREAM_MUSIC to "media"
         }
     }
@@ -673,7 +673,7 @@ class DeviceControlManager(
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, text)
             }
-            val chooser = Intent.createChooser(send, "Bagikan via").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val chooser = Intent.createChooser(send, "Share via").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(chooser)
             "Share menu opened"
         }.getOrElse { e -> "Could not open share menu: ${e.message}" }

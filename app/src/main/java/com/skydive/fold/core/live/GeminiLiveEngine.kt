@@ -212,6 +212,7 @@ class GeminiLiveEngine(
     private val scratchpadLock = Any()
     private val sessionScratchpad = LinkedHashMap<String, String>()
     private val turnActionTracker = LiveTurnActionTracker()
+    @Volatile private var wakeWordSession = false
     @Volatile private var lastSentFrameDHash = ""
     @Volatile private var lastSentFrameAtMs = 0L
     @Volatile private var dippedOriginalVolume: Int? = null
@@ -300,7 +301,8 @@ class GeminiLiveEngine(
     fun toggleLiveSession(
         launcherContext: Context? = null,
         initialPrompt: String? = null,
-        skipProjectionPrompt: Boolean = false
+        skipProjectionPrompt: Boolean = false,
+        handsFreeWakeWord: Boolean = false
     ) {
         if (_state.value.isActive) {
             stopSession("Live session stopped")
@@ -337,10 +339,17 @@ class GeminiLiveEngine(
         }
 
         val proj = SkydiveApp.instance.mediaProjectionEngine
+        wakeWordSession = handsFreeWakeWord
         // Reset previous session's decline flag whenever the user starts a fresh session (Orb or Halo Sky)
         proj.sessionDeclinedByUser = false
-        // 1. Need MediaProjection consent? Launch translucent consent activity from BAL-exempt AccessibilityService!
-        if (!skipProjectionPrompt && cfg.enableMediaProjectionVision && !proj.isActive.value) {
+        // Wake word never opens the MediaProjection consent dialog. Reuse an active projection, otherwise capture via accessibility screenshots.
+        val needsProjectionConsent = !skipProjectionPrompt &&
+            WakeWordScreenSharePolicy.shouldPromptForMediaProjection(
+                handsFreeWakeWord = handsFreeWakeWord,
+                mediaProjectionActive = proj.isActive.value,
+                mediaProjectionVisionEnabled = cfg.enableMediaProjectionVision
+            )
+        if (needsProjectionConsent) {
             val launched = MediaProjectionPermissionActivity.launchFromAnywhere(
                 preferredContext = launcherContext,
                 startLiveAfter = true,
@@ -520,7 +529,7 @@ class GeminiLiveEngine(
                     }
                     LiveSpeechPolicy.parseStopListeningCommand(clean)?.let { stop ->
                         stop.snoozeMinutes?.let { WakeWordForegroundService.snoozeForMinutes(it) }
-                        stopSession("Berhenti mendengarkan")
+                        stopSession("Stopped listening")
                         return
                     }
                     turnActionTracker.onUserSpeech(transcriptId.ifBlank { null }, clean)
@@ -638,7 +647,18 @@ class GeminiLiveEngine(
         }
     }
 
+    private fun screenFramesAllowed(): Boolean {
+        val cfg = configStore.config.value
+        val proj = SkydiveApp.instance.mediaProjectionEngine
+        return WakeWordScreenSharePolicy.shouldCaptureScreenFrames(
+            handsFreeWakeWord = wakeWordSession,
+            autoShareOnWakeWord = cfg.autoShareScreenOnWakeWord,
+            mediaProjectionActive = proj.isReadyForCapture()
+        )
+    }
+
     private suspend fun captureLiveVideoBitmapForWebRtc(): Bitmap? {
+        if (!screenFramesAllowed()) return null
         val geom = SkydiveApp.instance.foldDisplayManager.geometry.value
         val proj = SkydiveApp.instance.mediaProjectionEngine
         if (proj.isReadyForCapture()) {
@@ -811,9 +831,9 @@ class GeminiLiveEngine(
                         SkydiveLiveForegroundService.stop(context)
                         _state.value = LiveSessionState(
                             status = LiveConnectionStatus.ERROR,
-                            errorMessage = "Koneksi Live terputus: ${t.message?.take(70)}"
+                            errorMessage = "Live connection lost: ${t.message?.take(70)}"
                         )
-                        onSyncOrchestratorPhase?.invoke(AgentPhase.ERROR, "Koneksi terputus", "")
+                        onSyncOrchestratorPhase?.invoke(AgentPhase.ERROR, "Connection lost", "")
                     }
                 }
             }
@@ -853,7 +873,7 @@ class GeminiLiveEngine(
                     aiTranscript = "Ready"
                 )
             }
-            onSyncOrchestratorPhase?.invoke(AgentPhase.LISTENING, "Live Aktif", "")
+            onSyncOrchestratorPhase?.invoke(AgentPhase.LISTENING, "Live is on", "")
             initAudioPlayer()
             if (pendingStartMic && micJob?.isActive != true) {
                 startMicStreaming(initialChimeBreathMs = 0L)
@@ -957,7 +977,7 @@ class GeminiLiveEngine(
                     }
                     LiveSpeechPolicy.parseStopListeningCommand(lastUserTurnText)?.let { stop ->
                         stop.snoozeMinutes?.let { WakeWordForegroundService.snoozeForMinutes(it) }
-                        stopSession("Berhenti mendengarkan")
+                        stopSession("Stopped listening")
                         return@let
                     }
                     _state.update { it.copy(userTranscript = lastUserTurnText) }
@@ -1057,7 +1077,7 @@ class GeminiLiveEngine(
         }
         LiveSpeechPolicy.parseStopListeningCommand(clean)?.let { stop ->
             stop.snoozeMinutes?.let { WakeWordForegroundService.snoozeForMinutes(it) }
-            stopSession("Berhenti mendengarkan")
+            stopSession("Stopped listening")
             return
         }
         turnActionTracker.onUserSpeech("text_${System.currentTimeMillis()}", clean)
@@ -1126,6 +1146,7 @@ class GeminiLiveEngine(
 
     fun stopSession(notice: String = "") {
         isStoppingManually = true
+        wakeWordSession = false
         teardownTransportResources()
         SkydiveLiveForegroundService.stop(context)
         _state.value = LiveSessionState(status = LiveConnectionStatus.DISCONNECTED)
@@ -1343,7 +1364,7 @@ class GeminiLiveEngine(
             }
             if (shouldCloseSessionAfter) {
                 delay(220L)
-                stopSession("Sesi Live ditutup")
+                stopSession("Live session closed")
             } else if (_state.value.isActive) {
                 _state.update { it.copy(status = LiveConnectionStatus.LISTENING, toolStatus = "") }
             }
@@ -2160,6 +2181,7 @@ CORE RULES:
 
     private suspend fun sendWsCurrentScreenFrame(force: Boolean) {
         val b = bridge ?: return
+        if (!screenFramesAllowed()) return
         if (activeTransport != LiveTransportKind.WEBSOCKET || !setupCompleted) return
         val now = System.currentTimeMillis()
         if (!force && (now - lastSentFrameAtMs) < 900L) return
@@ -2570,7 +2592,7 @@ CORE RULES:
             when (action) {
                 "clear" -> {
                     sessionScratchpad.clear()
-                    return "Catatan sesi dibersihkan."
+                    return "Session notes cleared."
                 }
                 "save" -> {
                     if (key.isBlank() || value.isBlank()) {
@@ -2582,11 +2604,11 @@ CORE RULES:
                         if (oldest != null) sessionScratchpad.remove(oldest)
                     }
                     sessionScratchpad[key] = value
-                    return "Tersimpan ($key: $value)." + formatScratchpadSuffixLocked()
+                    return "Saved ($key: $value)." + formatScratchpadSuffixLocked()
                 }
                 else -> {
                     if (sessionScratchpad.isEmpty()) return "No session notes yet."
-                    return "Catatan sesi saat ini:" + formatScratchpadSuffixLocked()
+                    return "Current session notes:" + formatScratchpadSuffixLocked()
                 }
             }
         }
@@ -2599,7 +2621,7 @@ CORE RULES:
     private fun formatScratchpadSuffixLocked(): String {
         if (sessionScratchpad.isEmpty()) return ""
         val joined = sessionScratchpad.entries.joinToString(" | ") { "${it.key}=${it.value}" }
-        return "\n[Catatan Sesi: $joined]"
+        return "\n[Session notes: $joined]"
     }
 
     private fun computeUiSignature(snap: ScreenSnapshot): String {

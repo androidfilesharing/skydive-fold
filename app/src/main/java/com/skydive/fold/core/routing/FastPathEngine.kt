@@ -1109,7 +1109,7 @@ object FastPathEngine {
     private fun hasMultiStepConjunction(lower: String): Boolean {
         val chainMarkers = listOf(
             " lalu ", " kemudian ", " terus ", " trus ", " sambil ", " setelah itu ", " habis itu ",
-            " and then ", " then "
+            " and then ", " then ", " and "
         )
         if (chainMarkers.any { lower.contains(it) }) return true
         return Regex("\\bdan\\s+(?:buka|cari|ketik|tulis|kirim|balas|putar|mainkan|play|scroll|geser|pilih|klik|ketuk|pencet|nyalakan|matikan|naikkan|turunkan|atur)\\b")

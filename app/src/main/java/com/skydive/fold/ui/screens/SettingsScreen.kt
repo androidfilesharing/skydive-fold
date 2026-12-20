@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.skydive.fold.MediaProjectionPermissionActivity
 import com.skydive.fold.SkydiveApp
 import com.skydive.fold.core.config.ThemePreference
+import com.skydive.fold.core.live.GeminiLiveVoices
 import com.skydive.fold.core.llm.LlmClientFactory
 import com.skydive.fold.core.llm.LlmProviderKind
 import com.skydive.fold.core.shizuku.ShizukuStatus
@@ -109,24 +110,22 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                     .background(ext.surfaceElevated)
                     .padding(4.dp)
             ) {
-                LlmProviderKind.entries.chunked(2).forEach { rowKinds ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                    ) {
-                        rowKinds.forEach { kind ->
-                            BoxChip(
-                                label = kind.label,
-                                selected = config.provider == kind,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                onClick = { store.update { it.copy(provider = kind) } }
-                            )
-                        }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    LlmProviderKind.entries.forEach { kind ->
+                        BoxChip(
+                            label = kind.label,
+                            selected = config.provider == kind,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            onClick = { store.update { it.copy(provider = kind) } }
+                        )
                     }
                 }
             }
@@ -282,12 +281,12 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
                         .background(ext.surfaceElevated)
                         .padding(4.dp)
                 ) {
-                    listOf("Aoede", "Puck", "Kore", "Fenrir").forEach { voice ->
+                    GeminiLiveVoices.choices.forEach { voice ->
                         BoxChip(
-                            label = voice,
-                            selected = config.geminiLiveVoice == voice,
+                            label = voice.label,
+                            selected = config.geminiLiveVoice == voice.id,
                             modifier = Modifier.weight(1f),
-                            onClick = { store.update { it.copy(geminiLiveVoice = voice) } }
+                            onClick = { store.update { it.copy(geminiLiveVoice = voice.id) } }
                         )
                     }
                 }
@@ -450,11 +449,11 @@ fun SettingsScreen(isExpandedScreen: Boolean) {
             if (config.enableWakeWord) {
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
-                    title = "Request screen capture on wake word",
-                    subtitle = "Uses MediaProjection for faster vision. Turn off for a fully hands-free start.",
-                    checked = config.requireProjectionOnWakeWord,
+                    title = "Auto-share screen on wake word",
+                    subtitle = "Uses the accessibility service so there is no screen-sharing permission prompt.",
+                    checked = config.autoShareScreenOnWakeWord,
                     onCheckedChange = { enabled ->
-                        store.update { it.copy(requireProjectionOnWakeWord = enabled) }
+                        store.update { it.copy(autoShareScreenOnWakeWord = enabled) }
                     }
                 )
             }
