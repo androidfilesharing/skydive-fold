@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 #include "llama.h"
 
@@ -17,6 +18,7 @@ namespace {
 std::mutex g_mutex;
 std::atomic<bool> g_cancel{false};
 std::atomic<bool> g_backend_ready{false};
+std::atomic<bool> g_loaded{false};
 
 llama_model * g_model = nullptr;
 llama_context * g_context = nullptr;
@@ -55,6 +57,7 @@ void unload_locked() {
         g_model = nullptr;
     }
     g_gpu_active = false;
+    g_loaded.store(false);
 }
 
 bool ensure_backend_locked() {
@@ -109,6 +112,55 @@ std::string token_piece(const llama_vocab * vocab, llama_token token) {
     return std::string(buf, static_cast<size_t>(n));
 }
 
+bool has_complete_json_object(const std::string & text) {
+    const auto start = text.find('{');
+    if (start == std::string::npos) {
+        return false;
+    }
+    int depth = 0;
+    bool in_string = false;
+    bool escape = false;
+    for (size_t i = start; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (in_string) {
+            if (escape) {
+                escape = false;
+            } else if (ch == '\\') {
+                escape = true;
+            } else if (ch == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+        if (ch == '"') {
+            in_string = true;
+        } else if (ch == '{') {
+            depth++;
+        } else if (ch == '}') {
+            depth--;
+            if (depth == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool should_stop_generation(const std::string & output) {
+    if (output.find("<|im_end|>") != std::string::npos || output.find("<|eot_id|>") != std::string::npos) {
+        return true;
+    }
+    const auto think_open = output.rfind("<think>");
+    const auto think_close = output.rfind("</think>");
+    if (think_open != std::string::npos && (think_close == std::string::npos || think_close < think_open)) {
+        return false;
+    }
+    const std::string & searchable = think_close == std::string::npos
+        ? output
+        : output.substr(think_close);
+    return has_complete_json_object(searchable);
+}
+
 bool is_valid_utf8(const std::string & s) {
     const auto * bytes = reinterpret_cast<const unsigned char *>(s.data());
     size_t i = 0;
@@ -142,6 +194,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeLoad(
         jstring jpath,
         jint n_ctx,
         jint n_threads,
+        jint n_threads_batch,
         jint n_gpu_layers) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_cancel.store(false);
@@ -158,6 +211,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeLoad(
 
     const int32_t ctx_size = n_ctx < 512 ? 512 : n_ctx;
     const int32_t threads = n_threads < 1 ? 1 : n_threads;
+    const int32_t batch_threads = n_threads_batch < 1 ? threads : n_threads_batch;
     g_gpu_requested = n_gpu_layers > 0;
 
     auto try_load = [&](int32_t gpu_layers) -> llama_model * {
@@ -186,7 +240,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeLoad(
     ctx_params.n_batch = 512;
     ctx_params.n_ubatch = 512;
     ctx_params.n_threads = threads;
-    ctx_params.n_threads_batch = threads;
+    ctx_params.n_threads_batch = batch_threads;
     ctx_params.abort_callback = abort_cb;
     ctx_params.abort_callback_data = nullptr;
     ctx_params.no_perf = true;
@@ -208,7 +262,8 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeLoad(
         unload_locked();
         return 4;
     }
-    LOGI("GGUF model loaded ctx=%d threads=%d gpu=%d", g_n_ctx, threads, g_gpu_active ? 1 : 0);
+    g_loaded.store(true);
+    LOGI("GGUF model loaded ctx=%d threads=%d batch_threads=%d gpu=%d", g_n_ctx, threads, batch_threads, g_gpu_active ? 1 : 0);
     return 0;
 }
 
@@ -222,8 +277,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeUnload(JNIEnv *, jobject) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_skydive_fold_core_llm_LlamaNative_nativeIsLoaded(JNIEnv *, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return (g_model != nullptr && g_context != nullptr) ? JNI_TRUE : JNI_FALSE;
+    return g_loaded.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -236,6 +290,11 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeCancel(JNIEnv *, jobject) {
     g_cancel.store(true);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_skydive_fold_core_llm_LlamaNative_nativeResetCancel(JNIEnv *, jobject) {
+    g_cancel.store(false);
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
         JNIEnv * env,
@@ -244,8 +303,10 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
         jint max_tokens,
         jfloat temperature) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_cancel.store(false);
 
+    if (g_cancel.load()) {
+        return env->NewStringUTF("");
+    }
     if (g_model == nullptr || g_context == nullptr || g_batch == nullptr) {
         return env->NewStringUTF("");
     }
@@ -298,7 +359,7 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
             LOGE("Prompt does not fit in context");
             return env->NewStringUTF("");
         }
-        tokens.erase(tokens.begin(), tokens.begin() + (n_prompt - usable));
+        tokens.resize(static_cast<size_t>(usable));
     }
 
     llama_pos n_past = 0;
@@ -338,6 +399,9 @@ Java_com_skydive_fold_core_llm_LlamaNative_nativeGenerate(
         if (is_valid_utf8(pending)) {
             output += pending;
             pending.clear();
+        }
+        if (should_stop_generation(output)) {
+            break;
         }
         if (!fill_batch(&id, 1, n_past)) {
             break;

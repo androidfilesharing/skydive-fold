@@ -72,6 +72,7 @@ import com.skydive.fold.core.routing.AgentAction
 import com.skydive.fold.core.routing.AgentPhase
 import com.skydive.fold.core.routing.AgentUiState
 import com.skydive.fold.core.routing.DeepIntentKind
+import com.skydive.fold.core.routing.FastPathEngine
 import com.skydive.fold.core.routing.DeviceExecutorBridge
 import com.skydive.fold.core.routing.LiveTargetLockOn
 import com.skydive.fold.core.routing.ProviderLaunchPolicy
@@ -3180,10 +3181,13 @@ class SkydiveAccessibilityService :
             }
         }
 
-        val direct = if (packageName.isNotBlank()) pm.getLaunchIntentForPackage(packageName) else null
-        val intent = direct ?: findInstalledAppByLabel(appName)
+        val aliasPackage = FastPathEngine.knownApps[appName.lowercase().trim()]?.first
+            ?: FastPathEngine.knownApps[packageName.lowercase().trim()]?.first
+        val resolvedPackage = packageName.ifBlank { aliasPackage.orEmpty() }
+        val direct = if (resolvedPackage.isNotBlank()) pm.getLaunchIntentForPackage(resolvedPackage) else null
+        val intent = direct ?: findInstalledAppByLabel(appName.ifBlank { packageName })
         if (intent == null) return "App \"$appName\" is not installed" to null
-        val resolvedPkg = intent.`package` ?: intent.component?.packageName ?: packageName.ifBlank { null }
+        val resolvedPkg = intent.`package` ?: intent.component?.packageName ?: resolvedPackage.ifBlank { null }
         return runCatching {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)

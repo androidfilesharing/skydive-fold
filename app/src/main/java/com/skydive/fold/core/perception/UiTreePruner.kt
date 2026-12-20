@@ -231,6 +231,38 @@ object UiTreePruner {
         return sb.toString()
     }
 
+    fun formatOnDevicePrompt(snapshot: ScreenSnapshot): String {
+        val useful = snapshot.nodes.filter { node ->
+            node.isClickable || node.isEditable || node.isScrollable || node.isVisualControl ||
+                node.displayLabel.isNotBlank()
+        }.sortedWith(
+            compareByDescending<UiNode> { it.isEditable || it.isClickable || it.isVisualControl }
+                .thenBy { it.somId }
+        )
+        val sb = StringBuilder()
+        sb.appendLine("App: ${snapshot.packageName}")
+        sb.appendLine("UI:")
+        var kept = 0
+        for (n in useful) {
+            if (kept >= com.skydive.fold.core.llm.LocalGgufSettings.ON_DEVICE_UI_ELEMENT_BUDGET) break
+            val label = sanitizeSensitiveText(n.displayLabel, n.isPassword).replace("\n", " ").take(48)
+            val flags = buildList {
+                if (n.isEditable) add("input")
+                if (n.isClickable || n.isVisualControl) add("tap")
+                if (n.isScrollable) add("scroll")
+            }.joinToString(",")
+            val line = buildString {
+                append("[${n.somId}]")
+                if (label.isNotBlank()) append(" \"$label\"")
+                if (flags.isNotBlank()) append(" ($flags)")
+            }
+            if (sb.length + line.length + 1 > com.skydive.fold.core.llm.LocalGgufSettings.ON_DEVICE_UI_CHAR_BUDGET) break
+            sb.appendLine(line)
+            kept++
+        }
+        return sb.toString().trimEnd()
+    }
+
     /**
      * Extracts normalized bounding boxes for ALL sensitive nodes across the full raw UI tree
      * (including nodes beyond MAX_NODES = 75) so JPEG redaction NEVER misses secrets!

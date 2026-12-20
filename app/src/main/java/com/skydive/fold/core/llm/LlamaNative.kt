@@ -17,11 +17,12 @@ internal object LlamaNative {
     }
 
     external fun nativeAvailable(): Boolean
-    external fun nativeLoad(path: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
+    external fun nativeLoad(path: String, nCtx: Int, nThreads: Int, nThreadsBatch: Int, nGpuLayers: Int): Int
     external fun nativeUnload()
     external fun nativeIsLoaded(): Boolean
     external fun nativeGpuActive(): Boolean
     external fun nativeCancel()
+    external fun nativeResetCancel()
     external fun nativeGenerate(prompt: String, maxTokens: Int, temperature: Float): String
     external fun nativeApplyChatTemplate(system: String, user: String): String
 }
